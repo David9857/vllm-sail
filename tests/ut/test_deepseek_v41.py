@@ -185,11 +185,28 @@ def test_quant_registration_is_lazy_idempotent_and_preserves_v4(modules, ppu):
         register_quantization_config=lambda name: lambda cls: calls.append((name, cls)),
     )
     mixed = type("Mixed", (), {"get_name": staticmethod(lambda: "mixed_precision_w4")})
+    fp8_to_int8 = type("Fp8ToInt8", (), {"get_name": staticmethod(lambda: "fp8-to-int8")})
+    fp8_to_bf16 = type("Fp8ToBf16", (), {"get_name": staticmethod(lambda: "fp8-to-bf16")})
+    bf16_to_int8 = type(
+        "Bf16ToInt8", (), {"get_name": staticmethod(lambda: "bf16-to-int8")}
+    )
     v4 = type("V4", (), {})
     v41 = type("V41", (), {"get_name": staticmethod(lambda: "deepseek_v41_fp8")})
     modules(
         "vllm_sail.model_executor.layers.quantization.mixed_precision_w4",
         MixedPrecisionW4Config=mixed,
+    )
+    modules(
+        "vllm_sail.model_executor.layers.quantization.fp8_to_int8",
+        Fp8ToInt8Config=fp8_to_int8,
+    )
+    modules(
+        "vllm_sail.model_executor.layers.quantization.fp8_to_bf16",
+        Fp8ToBf16Config=fp8_to_bf16,
+    )
+    modules(
+        "vllm_sail.model_executor.layers.quantization.bf16_to_int8",
+        Bf16ToInt8Config=bf16_to_int8,
     )
     modules("vllm_sail.models.deepseek_v4.quant_config", DeepseekV4FP8Config=v4)
     modules("vllm_sail.models.deepseek_v41.quant_config", DeepseekV41FP8Config=v41)
@@ -198,7 +215,15 @@ def test_quant_registration_is_lazy_idempotent_and_preserves_v4(modules, ppu):
     registry.register()
     registry.register()
     assert calls == [("mixed_precision_w4", mixed)] + (
-        [("deepseek_v4_fp8", v4), ("deepseek_v41_fp8", v41)] if ppu else []
+        [
+            ("fp8-to-int8", fp8_to_int8),
+            ("fp8-to-bf16", fp8_to_bf16),
+            ("bf16-to-int8", bf16_to_int8),
+            ("deepseek_v4_fp8", v4),
+            ("deepseek_v41_fp8", v41),
+        ]
+        if ppu
+        else []
     )
 
 
