@@ -186,6 +186,18 @@ def test_loader_checks_before_cast_and_forwards_moe_arguments():
     )
     assert calls == [(("w1",), {"expert_id": 3, "return_success": True})]
 
+    unquantized_param = torch.empty((1, 1), dtype=torch.bfloat16)
+    unquantized_guarded = make_loader(
+        load, (torch.bfloat16, torch.float16, torch.float32)
+    )
+    for src_dtype in (torch.bfloat16, torch.float16, torch.float32):
+        assert unquantized_guarded(
+            unquantized_param, torch.full((1, 1), 2.0, dtype=src_dtype)
+        )
+    for bad_dtype in (torch.float8_e4m3fn, torch.int8):
+        with pytest.raises(ValueError, match="storage/selection mismatch"):
+            unquantized_guarded(unquantized_param, torch.ones((1, 1)).to(bad_dtype))
+
 
 @pytest.mark.parametrize("to_int8", [False, True])
 @pytest.mark.parametrize("source_dtype", ["fp8", "bf16"])

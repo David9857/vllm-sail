@@ -152,6 +152,33 @@ def test_real_linear_dtype_guard_and_config_mapping():
         float_layer.weight.weight_loader(
             float_layer.weight, torch.ones((128, 128)).to(torch.float8_e4m3fn)
         )
+    with pytest.raises(ValueError, match="storage/selection mismatch"):
+        float_layer.weight.weight_loader(
+            float_layer.weight, torch.ones((128, 128), dtype=torch.int8)
+        )
+    # FP32 checkpoint weights (e.g. unquantized MoE router gates) cast cleanly
+    # into BF16 parameters, and FP32 parameters keep FP32 precision.
+    float_layer.weight.weight_loader(
+        float_layer.weight, torch.full((128, 128), 1.5, dtype=torch.float32)
+    )
+    assert float_layer.weight.dtype == torch.bfloat16
+    assert torch.all(float_layer.weight == 1.5)
+
+    fp32_layer = torch.nn.Module()
+    method.create_weights(
+        fp32_layer,
+        128,
+        [128],
+        128,
+        128,
+        torch.float32,
+        weight_loader=default_weight_loader,
+    )
+    fp32_layer.weight.weight_loader(
+        fp32_layer.weight, torch.full((128, 128), 1.25, dtype=torch.float32)
+    )
+    assert fp32_layer.weight.dtype == torch.float32
+    assert torch.all(fp32_layer.weight == 1.25)
 
 
 def test_moe_source_allocation_and_int8_conversion():
