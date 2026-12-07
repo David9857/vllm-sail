@@ -89,7 +89,7 @@ def _per_token_group_quant_int8(
 
     y = tl.load(y_ptr + cols, mask=mask, other=0.0).to(tl.float32)
     # Quant
-    _absmax = tl.maximum(tl.max(tl.abs(y)), eps)
+    _absmax = tl.maximum(tl.max(tl.abs(y)), tl.cast(eps, tl.float32))
     y_s = _absmax / int8_max
     # PPU MODIFICATION: begin
     if use_rounding:
