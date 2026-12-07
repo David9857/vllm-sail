@@ -57,3 +57,51 @@ def test_fa3_ignores_nonfinite_page_tail(page, head_size, gqa, causal, query_len
     assert torch.isfinite(expected).all()
     for nonfinite in (float("nan"), float("inf"), -float("inf")):
         assert torch.equal(run(nonfinite), expected)
+
+
+@pytest.mark.ppu
+@pytest.mark.parametrize("head_size", [64, 96, 128, 192, 256])
+def test_single_split_paged_decode_is_batch_invariant(head_size):
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("requires a PPU device")
+    from vllm_sail.attention.flash_attn import _kernels as fa
+
+    page = 16
+    used = torch.tensor([29, 17], dtype=torch.int32, device="cuda")
+    table = torch.tensor([[2, 0], [3, 1]], dtype=torch.int32, device="cuda")
+    offsets = torch.arange(3, dtype=torch.int32, device="cuda")
+    gen = torch.Generator(device="cuda").manual_seed(51)
+    q, k, v = (
+        torch.randn(shape, dtype=torch.bfloat16, device="cuda", generator=gen)
+        for shape in [
+            (2, 4, head_size),
+            (4, page, 1, head_size),
+            (4, page, 1, head_size),
+        ]
+    )
+
+    def run(batch):
+        # The batch-invariant FA path fixes num_splits to one.
+        return fa.flash_attn_varlen_func(
+            q[:batch],
+            k,
+            v,
+            1,
+            offsets[: batch + 1],
+            29,
+            seqused_k=used[:batch],
+            block_table=table[:batch],
+            causal=True,
+            num_splits=1,
+            fa_version=3,
+        )
+
+    both = run(2)
+    torch.testing.assert_close(run(1)[0], both[0], atol=0, rtol=0)
+    for i, length in enumerate([29, 17]):
+        key, value = (
+            t[table[i].long()].reshape(-1, head_size)[:length].float() for t in (k, v)
+        )
+        probs = ((q[i].float() @ key.T) * head_size**-0.5).softmax(-1)
+        torch.testing.assert_close(both[i].float(), probs @ value, atol=0.01, rtol=0.01)
