@@ -48,12 +48,20 @@ def test_platform_hook_bootstraps_empty_vllm_before_flash_attention(
     )
     monkeypatch.setitem(sys.modules, bootstrap.__name__, bootstrap)
     monkeypatch.setitem(sys.modules, flash.__name__, flash)
+    envs = _module("vllm.envs", environment_variables={})
+    monkeypatch.setitem(sys.modules, "vllm", _module("vllm", envs=envs))
     monkeypatch.setattr(vllm_sail, "_SHIMS_INSTALLED", False)
 
     assert vllm_sail.register() == "vllm_sail.platform.PPUPlatform"
     assert vllm_sail.register() == "vllm_sail.platform.PPUPlatform"
 
     assert events == ["native", "flash"]
+    name = "VLLM_SAIL_CHUNKED_INT8_QUANT"
+    getter = envs.environment_variables[name]
+    monkeypatch.setenv(name, "0")
+    assert getter() is False
+    monkeypatch.setenv(name, "1")
+    assert getter() is True
 
 
 def test_general_hook_runs_the_complete_lifecycle_once(

@@ -18,6 +18,7 @@ def run_shim(tmp_path: Path):
     upstream = tmp_path / "vllm"
     upstream.mkdir()
     (upstream / "__init__.py").write_text("")
+    (upstream / "envs.py").write_text("environment_variables = {}\n")
     (upstream / "logger.py").write_text(
         "from logging import getLogger as init_logger\n"
     )

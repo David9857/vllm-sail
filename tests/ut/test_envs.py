@@ -25,6 +25,7 @@ BOOL_DEFAULTS = {
     "FORCE_MOE_WNA16_CUDA": False,
     "ENABLE_MOE_MARLIN": False,
     "USE_TRITON_INT8_QUANT": True,
+    "CHUNKED_INT8_QUANT": True,
     "ENABLE_FP8_TO_INT8": False,
     "NVTX_PROFILE": False,
     "NVTX_DUMP_TOPK": False,

@@ -21,6 +21,65 @@ def runtime():
     return torch, current_platform
 
 
+@pytest.mark.parametrize("group_size", [128, 1025, 4096, 4097, 11008])
+@pytest.mark.parametrize("rounding", [False, True])
+def test_grouped_int8_preserves_scale_and_rounding(
+    runtime, group_size, rounding, monkeypatch
+):
+    monkeypatch.setenv("VLLM_SAIL_CHUNKED_INT8_QUANT", "1")
+    torch, _ = runtime
+    from vllm.model_executor.layers.quantization.utils.int8_utils import (
+        per_token_group_quant_int8,
+    )
+
+    # Two groups per row catch incorrect addressing. Include zero, exact ties
+    # and a maximum in the last (potentially partial) tile.
+    x = torch.zeros((2, 2, group_size), device="cuda", dtype=torch.bfloat16)
+    x[1, :, :6] = torch.tensor([0.5, -0.5, 1.5, -1.5, 2.5, -2.5], device="cuda")
+    x[1, :, -1] = torch.tensor([127.0, 63.5], device="cuda")
+    q, scales = per_token_group_quant_int8(
+        x.view(2, -1), group_size, use_triton=True, use_rounding=rounding
+    )
+    expected_s = x.float().abs().amax(-1).clamp_min(1e-10) / 127
+    codes = (x.float() / expected_s.unsqueeze(-1)).clamp(-128, 127)
+    if rounding:
+        codes = codes.sign() * (codes.abs() + 0.5).floor()
+    torch.testing.assert_close(q.view_as(x), codes.to(torch.int8), rtol=0, atol=0)
+    torch.testing.assert_close(scales, expected_s, rtol=0, atol=0)
+
+
+def test_chunked_int8_respects_padded_group_stride(runtime):
+    torch, _ = runtime
+    from vllm_sail.patch.enhancement.int8_quant import (
+        _PPU_CHUNK_BLOCK,
+        _PPU_CHUNK_NUM_WARPS,
+        _per_token_group_quant_int8_chunked,
+    )
+
+    n, stride = 4097, 4111
+    values = torch.zeros((3, stride), device="cuda", dtype=torch.bfloat16)
+    values[:, n:] = 512
+    values[:, n - 1] = torch.tensor([1.0, 2.0, 4.0], device="cuda")
+    codes = torch.full(values.shape, -33, dtype=torch.int8, device="cuda")
+    scales = torch.empty(3, dtype=torch.float32, device="cuda")
+    _per_token_group_quant_int8_chunked[(3,)](
+        values,
+        codes,
+        scales,
+        stride,
+        n,
+        1e-10,
+        -128,
+        127,
+        BLOCK=_PPU_CHUNK_BLOCK,
+        num_warps=_PPU_CHUNK_NUM_WARPS,
+        num_stages=1,
+    )
+    torch.testing.assert_close(scales, values[:, n - 1].float() / 127, rtol=0, atol=0)
+    assert (codes[:, : n - 1] == 0).all() and (codes[:, n - 1] == 127).all()
+    assert (codes[:, n:] == -33).all()
+
+
 @pytest.mark.parametrize("hidden", [2048, 3072])
 @pytest.mark.parametrize("column_major", [False, True])
 @pytest.mark.parametrize("dtype", ["bfloat16", "float16"])

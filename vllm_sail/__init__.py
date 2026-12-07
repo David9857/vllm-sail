@@ -68,6 +68,14 @@ def register() -> str:
         from vllm_sail.attention.flash_attn_shim import install as _install_fa_shim
 
         _install_fa_shim()
+        # This choice changes the compiled FX graph. Register the lazy getter
+        # in every interpreter before vLLM looks up a persistent graph.
+        from vllm import envs as vllm_envs
+
+        from vllm_sail import envs as sail_envs
+
+        name = "VLLM_SAIL_CHUNKED_INT8_QUANT"
+        vllm_envs.environment_variables[name] = sail_envs.environment_variables[name]
         _SHIMS_INSTALLED = True
 
     return "vllm_sail.platform.PPUPlatform"

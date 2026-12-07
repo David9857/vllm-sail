@@ -32,6 +32,7 @@ from __future__ import annotations
 import torch
 from vllm.triton_utils import tl, triton
 
+from vllm_sail import envs as sail_envs
 from vllm_sail.patch.utils import patch
 
 _AFFECTED = ">=0.31.0,<0.32.0"
@@ -89,7 +90,9 @@ def _per_token_group_quant_int8(
 
     y = tl.load(y_ptr + cols, mask=mask, other=0.0).to(tl.float32)
     # Quant
+    # PPU MODIFICATION: begin -- keep the scale in FP32 on SAIL Triton
     _absmax = tl.maximum(tl.max(tl.abs(y)), tl.cast(eps, tl.float32))
+    # PPU MODIFICATION: end
     y_s = _absmax / int8_max
     # PPU MODIFICATION: begin
     if use_rounding:
@@ -101,6 +104,48 @@ def _per_token_group_quant_int8(
 
     tl.store(y_q_ptr + cols, y_q, mask=mask)
     tl.store(y_s_ptr, y_s)
+
+
+# PPU MODIFICATION: begin -- bound live values for wide activation groups
+_PPU_CHUNK_BLOCK = 1024
+# A single pass is faster through four chunks on Zhenwu 810E.
+_PPU_CHUNK_QUANT_THRESHOLD = 4 * _PPU_CHUNK_BLOCK
+_PPU_CHUNK_NUM_WARPS = 8
+
+
+@triton.jit
+def _per_token_group_quant_int8_chunked(
+    y_ptr,
+    y_q_ptr,
+    y_s_ptr,
+    y_stride,
+    N: tl.constexpr,
+    eps,
+    int8_min,
+    int8_max,
+    BLOCK: tl.constexpr,
+    use_rounding: tl.constexpr = False,
+):
+    group = tl.program_id(0)
+    offset = group.to(tl.int64) * y_stride
+    cols = tl.arange(0, BLOCK)
+    maxima = tl.full((BLOCK,), 0.0, tl.float32)
+    for start in range(0, N, BLOCK):
+        idx = start + cols
+        values = tl.load(y_ptr + offset + idx, idx < N, other=0).to(tl.float32)
+        maxima = tl.maximum(maxima, tl.abs(values))
+    scale = tl.maximum(tl.max(maxima, 0), tl.cast(eps, tl.float32)) / int8_max
+    tl.store(y_s_ptr + group, scale)
+    for start in range(0, N, BLOCK):
+        idx = start + cols
+        values = tl.load(y_ptr + offset + idx, idx < N, other=0).to(tl.float32)
+        codes = tl.clamp(values / scale, int8_min, int8_max)
+        if use_rounding:
+            codes = tl.extra.cuda.libdevice.round(codes)
+        tl.store(y_q_ptr + offset + idx, codes.to(y_q_ptr.dtype.element_ty), idx < N)
+
+
+# PPU MODIFICATION: end
 
 
 @patch(
@@ -182,13 +227,20 @@ def per_token_group_quant_int8(
     # The fork hardcodes num_warps = 2 for every platform. Two other upstream
     # callers use this Triton path (fused_moe/utils.py, models/deepseek_v2.py),
     # so the tuning is applied only on PPU, where it was measured.
+    kernel = _per_token_group_quant_int8
     if current_platform.is_ppu():
         num_warps = 2
+        if N > _PPU_CHUNK_QUANT_THRESHOLD and sail_envs.VLLM_SAIL_CHUNKED_INT8_QUANT:
+            kernel = _per_token_group_quant_int8_chunked
+            BLOCK = _PPU_CHUNK_BLOCK
+            num_warps = _PPU_CHUNK_NUM_WARPS
     else:
         num_warps = min(max(BLOCK // 256, 1), 8)
     # PPU MODIFICATION: end
     num_stages = 1
-    _per_token_group_quant_int8[(M,)](
+    # PPU MODIFICATION: begin
+    kernel[(M,)](
+        # PPU MODIFICATION: end
         x,
         x_q,
         x_s,
