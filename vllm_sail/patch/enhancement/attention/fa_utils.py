@@ -66,6 +66,13 @@ def get_flash_attn_version(
             and vllm_config.attention_config.flash_attn_version is not None
         ):
             fa_version = vllm_config.attention_config.flash_attn_version
+        # PPU MODIFICATION: begin
+        elif current_platform.is_ppu() and not (
+            is_fa_version_supported(3) or is_fa_version_supported(2)
+        ):
+            # SDK extensions are optional. Automatic selection falls back to Triton.
+            return None
+        # PPU MODIFICATION: end
 
         # 3. fallback for unsupported combinations
         if device_capability.major >= 10 and fa_version == 3:
