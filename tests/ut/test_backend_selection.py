@@ -512,6 +512,48 @@ def test_attention_never_offers_forbidden_backends(chip) -> None:
         assert offered.isdisjoint(FORBIDDEN_ATTENTION), (chip, use_mla, offered)
 
 
+@pytest.mark.parametrize(
+    ("version", "page", "winner"),
+    [
+        (None, 16, "TRITON_ATTN"),
+        (2, 16, "TRITON_ATTN"),
+        (2, 256, "FLASH_ATTN"),
+        (3, 16, "FLASH_ATTN"),
+    ],
+)
+def test_shim_presence_alone_does_not_select_flash_attention(
+    monkeypatch, version, page, winner
+):
+    _stub_module(
+        monkeypatch,
+        "vllm.v1.attention.backends.fa_utils",
+        get_flash_attn_version=lambda **kwargs: version,
+    )
+    backends = [_AttentionBackendEnum.FLASH_ATTN, _AttentionBackendEnum.TRITON_ATTN]
+    selector = extract(
+        "vllm_sail/platform.py",
+        "PPUPlatform.get_valid_backends",
+        {
+            "AttentionBackendEnum": _AttentionBackendEnum,
+            "_get_backend_priorities": lambda *args: backends,
+            "_get_attn_backend_class": lambda backend: types.SimpleNamespace(
+                validate_configuration=lambda **kwargs: []
+            ),
+            "_BackendCandidate": lambda cls, backend, priority: backend,
+        },
+    )
+    config = types.SimpleNamespace(
+        head_size=128,
+        block_size=page,
+        attn_type="decoder",
+        use_mla=False,
+        has_sink=False,
+        _asdict=lambda: {},
+    )
+    valid, _ = selector(None, (8, 0), config)
+    assert valid[0].name == winner
+
+
 @pytest.mark.parametrize("chip", CHIPS)
 def test_vit_attention_backends_are_cuda_subset_source(chip) -> None:
     """``get_supported_vit_attn_backends`` must never list a forbidden backend.
