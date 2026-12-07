@@ -6,7 +6,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-import torch
 from vllm import SamplingParams
 from vllm.platforms import current_platform
 from vllm.v1.core.sched.output import GrammarOutput, NewRequestData, SchedulerOutput
@@ -43,30 +42,11 @@ def _warmup_ppu_triton_prefill(
     ):
         return
 
-    from vllm.utils.platform_utils import num_compute_units
-    from vllm.v1.sample.ops.topk_topp_sampler import apply_top_k_top_p
-    from vllm.v1.sample.ops.topk_topp_triton import _SPLIT_MAX_BATCH, _topp_split_count
-
     groups = runner.kv_cache_config.kv_cache_groups
     count = _warmup_block_counter(runner)
-    # Seeded top-k/top-p uses FP32 processed logits and the Gumbel kernel.
-    params = SamplingParams(max_tokens=1, top_k=20, top_p=0.95, seed=0)
-    # Vary only the sampler batch. Running the whole model for each split
-    # count would also compile unrelated GEMMs at those token counts.
-    units = num_compute_units(runner.device.index)
-    seen = set()
-    for batch in range(1, min(runner.max_num_reqs, _SPLIT_MAX_BATCH + 16) + 1):
-        splits = _topp_split_count(batch, units) if batch <= _SPLIT_MAX_BATCH else 0
-        key = (splits, batch == 1, batch % 16 == 0)
-        if key not in seen:
-            seen.add(key)
-            logits = torch.zeros(
-                (batch, runner.vocab_size), dtype=torch.float32, device=runner.device
-            )
-            k = torch.full((batch,), 20, dtype=torch.int32, device=runner.device)
-            p = torch.full((batch,), 0.95, dtype=torch.float32, device=runner.device)
-            apply_top_k_top_p(logits, k, p)
-            del logits
+    # kernel_warmup already registers compile-only top-k/top-p warmups, even
+    # for DP and speculative runners. Only exercise the seeded Gumbel path here.
+    params = SamplingParams(max_tokens=1, seed=0)
 
     # One, unaligned and 16-aligned sequence counts specialize differently.
     # Keep the total tokens fixed across batch sizes to reuse model GEMMs.
@@ -107,9 +87,11 @@ def _warmup_ppu_triton_prefill(
         try:
             execute(step)
             sample(None)
-            execute(cleanup)
         finally:
-            runner.kv_connector.set_disabled(False)
+            try:
+                execute(cleanup)
+            finally:
+                runner.kv_connector.set_disabled(False)
 
 
 @patch(

@@ -532,3 +532,168 @@ def test_vit_attention_backends_are_cuda_subset_source(chip) -> None:
     }
     assert referenced == {"FLASH_ATTN", "TRITON_ATTN", "TORCH_SDPA"}
     assert referenced.isdisjoint(FORBIDDEN_ATTENTION)
+
+
+@pytest.mark.parametrize(
+    ("head_size", "gqa", "length", "rows", "td", "invariant", "ppu", "tuned"),
+    [
+        (256, 16, 64, 256, False, False, True, True),
+        (128, 16, 64, 256, False, False, True, False),
+        (256, 17, 64, 256, False, False, True, False),
+        (256, 16, 63, 256, False, False, True, False),
+        (256, 16, 64, 255, False, False, True, False),
+        (256, 16, 64, 256, True, False, True, False),
+        (256, 16, 64, 256, False, True, True, False),
+        (256, 16, 64, 256, False, False, False, False),
+    ],
+)
+def test_large_head_prefill_launch(
+    head_size, gqa, length, rows, td, invariant, ppu, tuned
+):
+    from unittest.mock import MagicMock
+
+    launch = MagicMock()
+    stub = types.SimpleNamespace
+    attention = extract(
+        "vllm_sail/patch/enhancement/attention/triton_unified_attention.py",
+        "unified_attention",
+        {
+            "KVQuantMode": stub(
+                NONE=0,
+                INT4_PER_TOKEN_HEAD=1,
+                INT8_PER_TOKEN_HEAD=2,
+                FP8_PER_TOKEN_HEAD=3,
+            ),
+            "torch": stub(Tensor=type(None)),
+            "triton": stub(next_power_of_2=lambda n: 1 << (n - 1).bit_length()),
+            "current_platform": stub(
+                is_ppu=lambda: ppu,
+                is_device_capability_family=lambda _: False,
+                fp8_dtype=lambda: "fp8",
+            ),
+            "is_batch_invariant": invariant,
+            "_get_tile_size": lambda *args, **kwargs: 32,
+            "kernel_unified_attention": launch,
+        },
+    )
+    q = stub(
+        shape=(rows, gqa, head_size),
+        stride=lambda i: head_size,
+        element_size=lambda: 2,
+        dtype="bf16",
+    )
+    kv = stub(shape=(16, 32, 1, head_size), stride=lambda i: 1)
+    attention(
+        q,
+        kv,
+        kv,
+        q,
+        None,
+        length,
+        [length],
+        length,
+        1.0,
+        True,
+        [-1, -1],
+        kv,
+        0,
+        None,
+        None,
+        None,
+        use_td=td,
+    )
+    kwargs = launch.__getitem__.return_value.call_args.kwargs
+    assert kwargs.get("num_warps") == (4 if tuned else None)
+    assert kwargs["TILE_SIZE"] == 32
+
+
+@pytest.fixture
+def prefill_runner():
+    stub = types.SimpleNamespace
+    return stub(
+        num_speculative_steps=0,
+        is_pooling_model=False,
+        is_encoder_decoder=False,
+        vllm_config=stub(is_mm_encoder_only=False),
+        parallel_config=stub(pipeline_parallel_size=1, data_parallel_size=1),
+        pcp_manager=None,
+        max_model_len=256,
+        scheduler_config=stub(max_num_batched_tokens=256),
+        attn_groups=[[stub(backend=stub(get_name=lambda: "TRITON_ATTN"))]],
+        kv_cache_config=stub(kv_cache_groups=[], num_blocks=2),
+        max_num_reqs=1,
+        model_config=stub(get_head_size=lambda: 128),
+    )
+
+
+_PREFILL_WARMUP = "vllm_sail/patch/enhancement/triton_prefill_warmup.py"
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        ("num_speculative_steps", 1),
+        ("is_pooling_model", True),
+        ("is_encoder_decoder", True),
+        ("vllm_config.is_mm_encoder_only", True),
+        ("parallel_config.pipeline_parallel_size", 2),
+        ("parallel_config.data_parallel_size", 2),
+        ("pcp_manager", object()),
+        ("max_model_len", 255),
+        ("scheduler_config.max_num_batched_tokens", 255),
+        ("attn_groups", []),
+    ],
+)
+def test_synthetic_prefill_guards(prefill_runner, path, value):
+    parent, _, field = path.rpartition(".")
+    setattr(getattr(prefill_runner, parent) if parent else prefill_runner, field, value)
+    warmup = extract(_PREFILL_WARMUP, "_warmup_ppu_triton_prefill", {})
+    warmup(prefill_runner, pytest.fail, pytest.fail)
+
+
+@pytest.mark.parametrize("failure", ["execute", "sample", "cleanup", None])
+def test_synthetic_prefill_cleans_up(prefill_runner, failure):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    stub = types.SimpleNamespace
+    connector = Mock()
+    prefill_runner.kv_connector = connector
+    warmup = extract(
+        _PREFILL_WARMUP,
+        "_warmup_ppu_triton_prefill",
+        {
+            "_warmup_block_counter": lambda _: None,
+            "SamplingParams": stub,
+            "SchedulerOutput": stub(
+                make_empty=lambda: stub(scheduled_new_reqs=[], num_scheduled_tokens={})
+            ),
+            "NewRequestData": stub(from_request=Mock()),
+            "Request": Mock(),
+        },
+    )
+    calls = []
+
+    def record(name):
+        calls.append(name)
+        if name == failure:
+            raise RuntimeError(name)
+
+    def execute(step):
+        if hasattr(step, "finished_req_ids"):
+            assert step.finished_req_ids == {"_ppu_prefill_warmup_0_"}
+            record("cleanup")
+        else:
+            record("execute")
+
+    with pytest.raises(RuntimeError, match=failure) if failure else nullcontext():
+        warmup(prefill_runner, execute, lambda _: record("sample"))
+    assert calls == (
+        ["execute", "cleanup"]
+        if failure == "execute"
+        else ["execute", "sample", "cleanup"]
+    )
+    assert [call.args for call in connector.set_disabled.call_args_list] == [
+        (True,),
+        (False,),
+    ]
