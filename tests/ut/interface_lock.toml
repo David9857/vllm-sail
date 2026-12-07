@@ -11,7 +11,7 @@
 schema = 1
 vllm_version_range = ">=0.31.0,<0.32.0"
 key_interface_count = 10
-target_count = 310
+target_count = 313
 
 [[key_interface]]
 symbol = "vllm.platforms.interface.PlatformEnum"
@@ -2394,6 +2394,14 @@ present = true
 fingerprint = "sha256:97f9dad8fa3099c375ac5f9d3fb1372fb22d20dec650db5024d0e12119710009"
 
 [[patch_target]]
+name = "vllm.v1.attention.backends.triton_attn.unified_attention"
+kind = "module"
+module = "vllm/v1/attention/backends/triton_attn.py"
+symbol = "unified_attention"
+present = true
+fingerprint = "sha256:40103ddfac748cbd5685fe3c99d544ddaa80ef7bbbe2fa7ea8ed6d12e9072da5"
+
+[[patch_target]]
 name = "vllm.v1.attention.ops.flashmla._is_flashmla_available"
 kind = "module"
 module = "vllm/v1/attention/ops/flashmla.py"
@@ -2466,6 +2474,14 @@ present = true
 fingerprint = "sha256:1b8fd9c5d097cb8dff521bc36d38b269028ddcd5f1a18dada8e637c9ac2f6dc8"
 
 [[patch_target]]
+name = "vllm.v1.attention.ops.triton_unified_attention.unified_attention"
+kind = "module"
+module = "vllm/v1/attention/ops/triton_unified_attention.py"
+symbol = "unified_attention"
+present = true
+fingerprint = "sha256:f3575d7c7dd4aa40eec311adc1fc6a16f3088f39d2b80087f216e6c11cfd0fed"
+
+[[patch_target]]
 name = "vllm.v1.kv_cache_interface.HiddenStateCacheSpec.__eq__"
 kind = "class"
 module = "vllm/v1/kv_cache_interface.py"
@@ -2536,6 +2552,14 @@ module = "vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py"
 symbol = "rejection_sample"
 present = true
 fingerprint = "sha256:262ad9ea5cdd52f5d84795c917a524c8b52ad7c74ffadb0828876af09ca4d143"
+
+[[patch_target]]
+name = "vllm.v1.worker.gpu.warmup._warmup_kernels"
+kind = "module"
+module = "vllm/v1/worker/gpu/warmup.py"
+symbol = "_warmup_kernels"
+present = true
+fingerprint = "sha256:7e91b377689e5b3a2c7cf01ecb6b88dd42e58e4d530c41421f3056f6a6b93dd3"
 
 [[patch_target]]
 name = "vllm.v1.worker.gpu_model_runner.GPUModelRunner.may_reinitialize_input_batch"
