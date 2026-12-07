@@ -45,8 +45,9 @@ def _warmup_ppu_triton_prefill(
     groups = runner.kv_cache_config.kv_cache_groups
     count = _warmup_block_counter(runner)
     # kernel_warmup already registers compile-only top-k/top-p warmups, even
-    # for DP and speculative runners. Only exercise the seeded Gumbel path here.
-    params = SamplingParams(max_tokens=1, seed=0)
+    # for DP and speculative runners. A non-unit temperature requests FP32
+    # processed logits for Gumbel without allocating any top-k/top-p buffers.
+    params = SamplingParams(max_tokens=1, temperature=0.8, seed=0)
 
     # One, unaligned and 16-aligned sequence counts specialize differently.
     # Keep the total tokens fixed across batch sizes to reuse model GEMMs.

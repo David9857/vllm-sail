@@ -658,13 +658,14 @@ def test_synthetic_prefill_cleans_up(prefill_runner, failure):
 
     stub = types.SimpleNamespace
     connector = Mock()
+    sampling_params = Mock(side_effect=stub)
     prefill_runner.kv_connector = connector
     warmup = extract(
         _PREFILL_WARMUP,
         "_warmup_ppu_triton_prefill",
         {
             "_warmup_block_counter": lambda _: None,
-            "SamplingParams": stub,
+            "SamplingParams": sampling_params,
             "SchedulerOutput": stub(
                 make_empty=lambda: stub(scheduled_new_reqs=[], num_scheduled_tokens={})
             ),
@@ -688,6 +689,7 @@ def test_synthetic_prefill_cleans_up(prefill_runner, failure):
 
     with pytest.raises(RuntimeError, match=failure) if failure else nullcontext():
         warmup(prefill_runner, execute, lambda _: record("sample"))
+    sampling_params.assert_called_once_with(max_tokens=1, temperature=0.8, seed=0)
     assert calls == (
         ["execute", "cleanup"]
         if failure == "execute"
