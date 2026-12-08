@@ -11,10 +11,12 @@ surface unchanged.
 from __future__ import annotations
 
 try:
+    import vllm  # noqa: F401
+except ModuleNotFoundError as _exc:
+    if _exc.name != "vllm":
+        raise
+else:
     from vllm_sail.patch.bugfix import (
         glm5_next_int8_mla_dequant,  # noqa: F401
         glm5_next_layer_types,  # noqa: F401
     )
-except ModuleNotFoundError as _exc:  # vLLM-less runner: nothing to patch
-    if _exc.name != "vllm":
-        raise
