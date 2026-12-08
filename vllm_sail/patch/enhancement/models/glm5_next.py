@@ -62,7 +62,9 @@ _REMOVE_WHEN = (
 
 # Import the provider first so the original callable can be captured and any
 # already-imported consumer alias can be recognized.
-from vllm.models.glm5next.nvidia.ops import kpool_compress as _provider_module  # noqa: E402
+from vllm.models.glm5next.nvidia.ops import (
+    kpool_compress as _provider_module,  # noqa: E402
+)
 
 _upstream_fwht = _provider_module.fwht128_quant_fp8
 # Log through a vLLM model logger name: the CLI configures the "vllm" logger at

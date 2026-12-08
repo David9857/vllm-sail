@@ -108,7 +108,6 @@ def _silu_mul_quant_deep_gemm(
 ):
     # 3D grid: (G, token_parallel_blocks, E)
     # axis-0 = group index, axis-1 = token block index, axis-2 = expert
-    G = H // GROUP_SIZE
     SITU_INV_BETA: tl.constexpr = 1.0 / SITU_BETA
     SITU_LINEAR_INV_BETA: tl.constexpr = (
         1.0 / SITU_LINEAR_BETA if SITU_LINEAR_BETA > 0 else 0.0

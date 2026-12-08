@@ -11,8 +11,10 @@ PPU-measured launch-config table for the Qwen4Exp/Qwen3.8-Flash-Next QSA
 sparse-attention split-K kernel.
 """
 
-from vllm_sail.patch.performance import fla  # noqa: F401
-from vllm_sail.patch.performance import qsa_select_config
+from vllm_sail.patch.performance import (
+    fla,  # noqa: F401
+    qsa_select_config,
+)
 
 # Leaf-style module (like enhancement/mxfp4): defines its replacement without
 # vLLM imports at module scope, so installation is explicit.

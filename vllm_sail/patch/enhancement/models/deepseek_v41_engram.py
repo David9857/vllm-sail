@@ -166,7 +166,9 @@ def lookup(self, indices, out, background=False):
             self.weight.dtype != torch.int8
             or getattr(self, "weight_dtype", None) == torch.int8
         ):
-            from vllm_sail.models.deepseek_v41.ops.engram_lookup import lookup as ppu_lookup
+            from vllm_sail.models.deepseek_v41.ops.engram_lookup import (
+                lookup as ppu_lookup,
+            )
 
             return ppu_lookup(self, indices, out, background)
     original = getattr(lookup, PATCH_MARKER)[
