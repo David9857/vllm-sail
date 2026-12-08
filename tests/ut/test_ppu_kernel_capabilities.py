@@ -599,6 +599,7 @@ def _run_ppu_warmup(modules, ppu, arch, registrations):
         (89, True, False, 2, (2, 3), 2),
         (89, True, False, None, (2,), 2),
         (89, True, False, 3, (2,), None),
+        (89, True, False, None, (), None),
         (80, False, False, None, (2, 3), 2),
         (90, False, False, None, (2, 3), 3),
     ],
@@ -618,6 +619,7 @@ def test_fa_selection_and_fp8_contract(
     def old(*a, **k):
         return "old"
 
+    errors = []
     provider = modules(
         "vllm.v1.attention.backends.fa_utils",
         get_flash_attn_version=old,
@@ -625,7 +627,7 @@ def test_fa_selection_and_fp8_contract(
         current_platform=platform,
         envs=types.SimpleNamespace(VLLM_BATCH_INVARIANT=False),
         logger=types.SimpleNamespace(
-            warning_once=lambda *a: None, error=lambda *a: None
+            warning_once=lambda *a: None, error=lambda *a: errors.append(a)
         ),
     )
     consumer = modules(
@@ -647,6 +649,7 @@ def test_fa_selection_and_fp8_contract(
     load_patch("vllm_sail/patch/enhancement/attention/fa_utils.py")
     assert consumer.get_flash_attn_version is provider.get_flash_attn_version
     assert consumer.get_flash_attn_version(requires_alibi=alibi) == expected
+    assert bool(errors) == (pinned is not None and pinned not in available)
     assert consumer.flash_attn_supports_kv_cache_dtype(requires_alibi=alibi) == (
         expected == 3 and arch >= 89
     )

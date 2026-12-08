@@ -166,6 +166,32 @@ class PPUPlatform(NvmlCudaPlatform):
                     device_capability=device_capability,
                     **attn_selector_config._asdict(),
                 )
+                if backend == AttentionBackendEnum.FLASH_ATTN and not invalid_reasons_i:
+                    # Importing the SAIL shim succeeds even without the SDK wheel.
+                    from vllm.v1.attention.backends.fa_utils import (
+                        get_flash_attn_version,
+                    )
+
+                    version = get_flash_attn_version(
+                        head_size=attn_selector_config.head_size,
+                        kv_cache_block_size=attn_selector_config.block_size,
+                        has_sinks=attn_selector_config.has_sink,
+                    )
+                    if version is None:
+                        invalid_reasons_i = [
+                            "no compatible PPU FlashAttention extension"
+                        ]
+                    elif (
+                        version == 2
+                        and attn_selector_config.attn_type == "decoder"
+                        and (
+                            attn_selector_config.block_size is None
+                            or attn_selector_config.block_size % 256
+                        )
+                    ):
+                        invalid_reasons_i = [
+                            "PPU FA2 paged KV requires 256-token alignment"
+                        ]
             except ImportError:
                 invalid_reasons_i = ["ImportError"]
             if invalid_reasons_i:
@@ -180,17 +206,14 @@ class PPUPlatform(NvmlCudaPlatform):
     @classmethod
     def get_supported_vit_attn_backends(cls) -> list[AttentionBackendEnum]:
         """Vision-encoder attention backends available on PPU."""
-        if cls.has_device_capability(80):
-            return [
-                AttentionBackendEnum.FLASH_ATTN,
-                AttentionBackendEnum.TRITON_ATTN,
-                AttentionBackendEnum.TORCH_SDPA,
-            ]
-        return [
-            AttentionBackendEnum.FLASH_ATTN,
-            AttentionBackendEnum.TORCH_SDPA,
-            AttentionBackendEnum.TRITON_ATTN,
-        ]
+        from vllm.v1.attention.backends.fa_utils import get_flash_attn_version
+
+        available = [AttentionBackendEnum.TRITON_ATTN, AttentionBackendEnum.TORCH_SDPA]
+        if not cls.has_device_capability(80):
+            available.reverse()
+        if get_flash_attn_version() is not None:
+            available.insert(0, AttentionBackendEnum.FLASH_ATTN)
+        return available
 
     @classmethod
     def apply_config_platform_defaults(cls, vllm_config: VllmConfig) -> None:
