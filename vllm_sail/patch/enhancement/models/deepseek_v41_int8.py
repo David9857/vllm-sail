@@ -48,7 +48,9 @@ def fused_indexer_q_rope_quant(
             index_weights_softmax_scale, index_weights_head_scale,
             use_fp4=use_fp4, weights_out_dtype=weights_out_dtype,
         )
-    from vllm_sail.models.deepseek_v41.ops.indexer_tilelang import fused_indexer_q_rope_quant_int8
+    from vllm_sail.models.deepseek_v41.ops.indexer_tilelang import (
+        fused_indexer_q_rope_quant_int8,
+    )
 
     return fused_indexer_q_rope_quant_int8(
         positions, index_q, index_q_cos_sin_cache, index_weights,
@@ -67,7 +69,9 @@ def indexer_k_norm_rope_store(
 ):
     implementation = _k
     if _uses_int8() and not use_fp4_cache:
-        from vllm_sail.models.deepseek_v41.ops.indexer_tilelang import indexer_k_norm_rope_store_int8
+        from vllm_sail.models.deepseek_v41.ops.indexer_tilelang import (
+            indexer_k_norm_rope_store_int8,
+        )
 
         implementation = indexer_k_norm_rope_store_int8
     return implementation(
@@ -84,7 +88,9 @@ def rope_quant_insert(latent, positions, cos_sin_cache, kv_cache, slot_mapping,
                       compress_ratio, fp8_scale=None):
     implementation = _store
     if _uses_int8():
-        from vllm_sail.models.deepseek_v41.ops.latent_store import rope_quant_insert as ppu_store
+        from vllm_sail.models.deepseek_v41.ops.latent_store import (
+            rope_quant_insert as ppu_store,
+        )
 
         implementation = ppu_store
     return implementation(latent, positions, cos_sin_cache, kv_cache, slot_mapping,
