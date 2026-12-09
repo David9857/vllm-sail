@@ -29,6 +29,7 @@ ssm state as ``[N, H, DV, DK]`` while FlashQLA takes ``initial_state`` as
 ``[batch, H, DK, DV]`` fp32 and returns the final state in the same layout.
 """
 
+import inspect
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -44,6 +45,18 @@ _lock = threading.Lock()
 _resolved: bool = False
 _chunk_fwd_fn: Callable[..., Any] | None = None
 _supported_head_configs: frozenset[tuple[int, int]] = frozenset()
+_supports_raw_cu_seqlens: bool = False
+
+
+def _fn_supports_raw_cu_seqlens(fn: Callable[..., Any]) -> bool:
+    """Return whether ``fn`` accepts ``raw_cu_seqlens`` as a keyword argument."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if "raw_cu_seqlens" in params:
+        return params["raw_cu_seqlens"].kind != inspect.Parameter.POSITIONAL_ONLY
+    return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
 
 
 def _resolve_sail_cuda_pla_prefill() -> None:
@@ -52,7 +65,7 @@ def _resolve_sail_cuda_pla_prefill() -> None:
     Thread-safe: guarded by a module-level lock so concurrent calls from
     multiple threads resolve exactly once.
     """
-    global _resolved, _chunk_fwd_fn, _supported_head_configs
+    global _resolved, _chunk_fwd_fn, _supported_head_configs, _supports_raw_cu_seqlens
     if not current_platform.is_ppu() or not envs.VLLM_SAIL_USE_PLA:
         return
     # Fast path: after the first resolution, skip the lock entirely.
@@ -89,7 +102,18 @@ def _resolve_sail_cuda_pla_prefill() -> None:
 
         _chunk_fwd_fn = chunk_gated_delta_rule_fwd
         _supported_head_configs = SUPPORTED_HEAD_CONFIGS
+        _supports_raw_cu_seqlens = _fn_supports_raw_cu_seqlens(
+            chunk_gated_delta_rule_fwd
+        )
         _resolved = True
+        if not _supports_raw_cu_seqlens:
+            logger.warning_once(
+                "Installed `pla` prefill kernel (chunk_gated_delta_rule_fwd) "
+                "does not accept `raw_cu_seqlens`; GDN prefill will omit host "
+                "offsets and fall back to device cu_seqlens planning, which "
+                "may trigger blocking D2H syncs under inference mode. Upgrade "
+                "the `pla` package to restore the host-offset fast path."
+            )
         logger.info_once(
             "VLLM_SAIL_USE_PLA is enabled: routing GDN prefill to the PPU SAIL "
             "CUDA PLA FlashQLA kernel (chunk_gated_delta_rule_fwd)."
@@ -114,3 +138,11 @@ def get_sail_cuda_pla_prefill_head_configs() -> frozenset[tuple[int, int]]:
         return frozenset()
     _resolve_sail_cuda_pla_prefill()
     return _supported_head_configs
+
+
+def get_sail_cuda_pla_prefill_supports_raw_cu_seqlens() -> bool:
+    """Return whether FlashQLA's ``chunk_gated_delta_rule_fwd`` accepts ``raw_cu_seqlens``."""
+    if not current_platform.is_ppu() or not envs.VLLM_SAIL_USE_PLA:
+        return False
+    _resolve_sail_cuda_pla_prefill()
+    return _supports_raw_cu_seqlens

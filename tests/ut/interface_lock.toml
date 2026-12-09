@@ -11,7 +11,7 @@
 schema = 1
 vllm_version_range = ">=0.31.0,<0.32.0"
 key_interface_count = 10
-target_count = 313
+target_count = 314
 
 [[key_interface]]
 symbol = "vllm.platforms.interface.PlatformEnum"
@@ -2264,6 +2264,14 @@ module = "vllm/v1/attention/backends/flash_attn.py"
 symbol = "FlashAttentionBackend.supports_combination"
 present = true
 fingerprint = "sha256:f96c4a1ffdf2704b74ec1940e50aa544a7a1209646192e4c8ef980d383065c27"
+
+[[patch_target]]
+name = "vllm.v1.attention.backends.gdn_attn.GDNAttentionMetadataBuilder._build_chunk_metadata"
+kind = "class"
+module = "vllm/v1/attention/backends/gdn_attn.py"
+symbol = "GDNAttentionMetadataBuilder._build_chunk_metadata"
+present = true
+fingerprint = "sha256:ffc4b9b68d0ba4c334c1f80b2d50c95fc1c4a83c166c5833bc8952d011e0b11f"
 
 [[patch_target]]
 name = "vllm.v1.attention.backends.mla.flashmla.FlashMLABackend.supports_compute_capability"

@@ -62,6 +62,10 @@ def _static_attr(module_path: str, attr_path: str):
 #: (module, attribute path) for every Phase-4 Group-1 attention patch.
 _ATTENTION_TARGETS = (
     ("vllm.v1.attention.backends.fa_utils", "get_flash_attn_version"),
+    (
+        "vllm.v1.attention.backends.gdn_attn",
+        "GDNAttentionMetadataBuilder._build_chunk_metadata",
+    ),
     ("vllm.v1.attention.ops.flashmla", "_is_flashmla_available"),
     ("vllm.v1.attention.ops.flashmla", "is_flashmla_dense_supported"),
     ("vllm.v1.attention.ops.flashmla", "is_flashmla_sparse_supported"),

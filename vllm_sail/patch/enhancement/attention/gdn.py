@@ -642,13 +642,16 @@ def forward_pla(
     initial_state: torch.Tensor,
     output_final_state: bool,
     cu_seqlens: torch.Tensor | None = None,
-    chunk_indices: torch.Tensor | None = None,
+    chunk_indices: torch.Tensor | tuple[int, ...] | None = None,
     chunk_offsets: torch.Tensor | None = None,
     use_qk_l2norm_in_kernel: bool = True,
     core_attn_out: torch.Tensor | None = None,
 ):
     # PPU MODIFICATION: begin
-    from vllm_sail.attention.pla_prefill import get_sail_cuda_pla_prefill_fwd
+    from vllm_sail.attention.pla_prefill import (
+        get_sail_cuda_pla_prefill_fwd,
+        get_sail_cuda_pla_prefill_supports_raw_cu_seqlens,
+    )
 
     # PPU MODIFICATION: end
     assert not use_qk_l2norm_in_kernel, (
@@ -673,16 +676,33 @@ def forward_pla(
     )
 
     pla_chunk_gated_delta_rule_fwd = get_sail_cuda_pla_prefill_fwd()
+    # When GDNAttentionMetadataBuilder._build_chunk_metadata runs under the
+    # "pla" backend, it reuses the chunk_indices slot to carry host-side
+    # prefill_query_start_loc as tuple[int, ...] so FlashQLA skips blocking
+    # device-to-host cu_seqlens.tolist() syncs under inference_mode(). Guard
+    # with isinstance(..., tuple) so warmup / direct callers passing None or
+    # a Tensor never forward an invalid raw_cu_seqlens.
+    raw_cu_seqlens = chunk_indices if isinstance(chunk_indices, tuple) else None
+    pla_kwargs = {
+        "scale": None,
+        "initial_state": state,
+        "cu_seqlens": cu_seqlens,
+        "output_final_state": output_final_state,
+    }
+    if (
+        cu_seqlens is not None
+        and raw_cu_seqlens is not None
+        and get_sail_cuda_pla_prefill_supports_raw_cu_seqlens()
+    ):
+        pla_kwargs["raw_cu_seqlens"] = raw_cu_seqlens
+
     _, _, o, _, final_state = pla_chunk_gated_delta_rule_fwd(
         q.unsqueeze(0),
         k.unsqueeze(0),
         v.unsqueeze(0),
         g.unsqueeze(0),
         beta.unsqueeze(0),
-        scale=None,
-        initial_state=state,
-        cu_seqlens=cu_seqlens,
-        output_final_state=output_final_state,
+        **pla_kwargs,
     )
     if final_state is not None:
         final_state = final_state.transpose(-1, -2)
@@ -749,3 +769,52 @@ __init__ = patch(
         import_module("vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn"),
     )
 )
+
+
+_GDN_ATTN_META = dict(
+    reason=(
+        "PPU PLA GDN prefill reuses the chunk_indices slot to pass CPU "
+        "prefill_query_start_loc as tuple[int, ...] to forward_pla (skipping "
+        "unused FLA chunk metadata H2D) and avoid blocking D2H syncs in "
+        "FlashQLA."
+    ),
+    affected_versions=">=0.31.0,<0.32.0",
+    remove_when=(
+        "Upstream GDNAttentionMetadata exposes prefill_query_start_loc_cpu "
+        "and ChunkGatedDeltaRule forwards it to backend prefill methods."
+    ),
+)
+
+_gdn_attn = import_module("vllm.v1.attention.backends.gdn_attn")
+_upstream_build_chunk_metadata = (
+    _gdn_attn.GDNAttentionMetadataBuilder._build_chunk_metadata
+)
+
+
+@patch(
+    "vllm.v1.attention.backends.gdn_attn",
+    "GDNAttentionMetadataBuilder._build_chunk_metadata",
+    allow_missing=False,
+    **_GDN_ATTN_META,
+)
+def _build_chunk_metadata(
+    self,
+    prefill_query_start_loc: torch.Tensor,
+    prefill_query_start_loc_cpu: torch.Tensor,
+    device: torch.device,
+):
+    if self.gdn_prefill_backend == "pla":
+        # Slot reuse: GDNAttentionMetadata.chunk_indices is only consumed by
+        # qwen_gdn_linear_attn._forward_core -> ChunkGatedDeltaRule.forward_pla
+        # and is preserved across update_block_table()'s dataclasses.replace().
+        # Convert once on CPU to tuple[int, ...] for full compatibility across
+        # pla wheels and zero per-layer conversion overhead while skipping
+        # unused FLA prepare_chunk_indices/offsets H2D copies.
+        assert prefill_query_start_loc_cpu is not None
+        return tuple(int(v) for v in prefill_query_start_loc_cpu.tolist()), None
+    return _upstream_build_chunk_metadata(
+        self,
+        prefill_query_start_loc,
+        prefill_query_start_loc_cpu,
+        device,
+    )
