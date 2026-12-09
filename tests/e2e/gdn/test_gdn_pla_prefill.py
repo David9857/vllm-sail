@@ -79,6 +79,7 @@ def _reset_pla_prefill_resolver():
         sail_cuda_pla_prefill._resolved = False
         sail_cuda_pla_prefill._chunk_fwd_fn = None
         sail_cuda_pla_prefill._supported_head_configs = frozenset()
+        sail_cuda_pla_prefill._supports_raw_cu_seqlens = False
 
     _reset()
     yield

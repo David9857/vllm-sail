@@ -222,22 +222,28 @@ def test_gdn_e2e_env_cases_ignore_inherited_ci_environment(
 )
 def test_gdn_prefill_e2e_resolver_stubs_match_production(monkeypatch, name):
     """Execute real resolver bodies and E2E stubs without simulating numerical kernels."""
+    import inspect
+
     resolver = types.ModuleType("_gdn_prefill_env_test")
     resolver.__dict__.update(
+        inspect=inspect,
         envs=envs,
         current_platform=SimpleNamespace(is_ppu=lambda: True),
         _lock=threading.Lock(),
         _resolved=False,
         _chunk_fwd_fn=None,
         _supported_head_configs=frozenset(),
+        _supports_raw_cu_seqlens=False,
         logger=SimpleNamespace(warning_once=lambda *a: None, info_once=lambda *a: None),
     )
     _load_gdn_functions(
         "vllm_sail/attention/pla_prefill.py",
         [
+            "_fn_supports_raw_cu_seqlens",
             "_resolve_sail_cuda_pla_prefill",
             "get_sail_cuda_pla_prefill_fwd",
             "get_sail_cuda_pla_prefill_head_configs",
+            "get_sail_cuda_pla_prefill_supports_raw_cu_seqlens",
         ],
         resolver.__dict__,
     )
