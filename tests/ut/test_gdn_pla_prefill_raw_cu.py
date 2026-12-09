@@ -426,6 +426,35 @@ def test_forward_pla_type_guard_omits_non_tuple_chunk_indices(
     assert "raw_cu_seqlens" not in calls[0]
 
 
+def test_forward_pla_omits_raw_cu_when_cu_seqlens_is_none(modules, monkeypatch):
+    calls: list[dict[str, object]] = []
+
+    def stub_pla_fwd(*args, **kwargs):
+        calls.append(kwargs)
+        return None, None, _FakeTensor(), None, None
+
+    _, qwen_mod, _, _ = _install_gdn_patch(
+        modules, monkeypatch, pla_fwd=stub_pla_fwd, supports_raw_cu=True
+    )
+    op = object.__new__(qwen_mod.ChunkGatedDeltaRule)
+    op.forward_pla(
+        q=_FakeTensor(),
+        k=_FakeTensor(),
+        v=_FakeTensor(),
+        g=_FakeTensor(),
+        beta=_FakeTensor(),
+        initial_state=None,
+        output_final_state=False,
+        cu_seqlens=None,
+        chunk_indices=(0, 128),
+        chunk_offsets=None,
+        use_qk_l2norm_in_kernel=False,
+    )
+    assert len(calls) == 1
+    assert calls[0]["cu_seqlens"] is None
+    assert "raw_cu_seqlens" not in calls[0]
+
+
 def test_forward_pla_downgrades_when_pla_lacks_raw_cu_seqlens(modules, monkeypatch):
     calls: list[dict[str, object]] = []
 

@@ -642,7 +642,7 @@ def forward_pla(
     initial_state: torch.Tensor,
     output_final_state: bool,
     cu_seqlens: torch.Tensor | None = None,
-    chunk_indices: torch.Tensor | None = None,
+    chunk_indices: torch.Tensor | tuple[int, ...] | None = None,
     chunk_offsets: torch.Tensor | None = None,
     use_qk_l2norm_in_kernel: bool = True,
     core_attn_out: torch.Tensor | None = None,
@@ -690,7 +690,8 @@ def forward_pla(
         "output_final_state": output_final_state,
     }
     if (
-        raw_cu_seqlens is not None
+        cu_seqlens is not None
+        and raw_cu_seqlens is not None
         and get_sail_cuda_pla_prefill_supports_raw_cu_seqlens()
     ):
         pla_kwargs["raw_cu_seqlens"] = raw_cu_seqlens
