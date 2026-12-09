@@ -1,0 +1,32 @@
+{
+  "description": "Qwen4-35B-A3B W8A8 INT8 layer policy aligned with QLean 0.2.1 Qwen4ExpForConditionalGeneration",
+  "model_patterns": [
+    "*Qwen4-35B-A3B*",
+    "*Qwen4_35B_A3B*"
+  ],
+  "ignored_layers": [
+    "re:.*lm_head$",
+    "re:.*embed_tokens$",
+    "re:(^|.*\\.)visual(\\.|$).*",
+    "re:.*\\.mlp\\.(gate|shared_expert_gate)$",
+    "re:.*\\.linear_attn\\.(conv1d|in_proj_a|in_proj_b|in_proj_ba)$",
+    "re:(^|.*\\.)ple\\.(key_proj|value_proj|kv_proj|conv1d|ple_embedding.*)$",
+    "re:.*\\.self_attn\\.indexer\\.index_qk_proj$",
+    "re:.*hyper_connection.*",
+    "re:.*\\.fc(_embedding|_hidden)?$",
+    "re:(^|.*\\.)mtp(\\.|$).*"
+  ],
+  "mix_layers": [],
+  "schema_version": 1,
+  "quantization": "w8a8_dynamic_token_symmetric_channel",
+  "id": "qwen4_35b_a3b",
+  "model_constraints": {
+    "model_types": [
+      "qwen4_moe",
+      "qwen4_moe_text",
+      "qwen4_exp",
+      "qwen4_exp_text"
+    ],
+    "text_config": {}
+  }
+}

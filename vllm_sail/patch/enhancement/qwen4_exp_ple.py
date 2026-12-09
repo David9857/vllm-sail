@@ -60,6 +60,8 @@ CPU runner, patches install when ``install()`` runs.
 
 from __future__ import annotations
 
+import sys
+
 from vllm_sail.patch.utils import patch
 
 _MODULE = "vllm.models.qwen4_exp.common.ngram_embedding"
@@ -68,17 +70,18 @@ AFFECTED_VERSIONS = ">=0.31.0,<0.32.0"
 REASON_PLE_IGNORE = (
     "Upstream's Qwen4ExpPLEEmbeddingMethod.from_quant_config whitelists None, "
     "ModelOpt and Fp8Config and raises NotImplementedError for anything else, "
-    "so a CompressedTensorsConfig or Mxfp4Config checkpoint that lists every "
-    "PLE weight in quantization_config.ignore still fails to load. The ModelOpt "
-    "and Fp8 branches already honour that exclusion; these two families carry "
-    "it in different attributes (ignore / ignored_layers) and never reach a "
-    "check."
+    "so CompressedTensorsConfig, Mxfp4Config, and SAIL online-conversion "
+    "(Fp8ToInt8Config / Bf16ToInt8Config / Fp8ToBf16Config) checkpoints whose "
+    "PLE weights are unquantized still fail to load. The ModelOpt and Fp8 "
+    "branches already honour that exclusion; these families carry it in "
+    "different attributes (ignore / ignored_layers / source_dtype + "
+    "source_ignored_layers) and never reach a check."
 )
 REMOVE_WHEN_PLE_IGNORE = (
     "upstream's Qwen4ExpPLEEmbeddingMethod.from_quant_config grows "
-    "CompressedTensorsConfig and Mxfp4Config branches that return the "
-    "unquantized method when the PLE table is excluded by "
-    "quantization_config.ignore."
+    "CompressedTensorsConfig, Mxfp4Config, and plugin online-conversion "
+    "branches (or an extension hook) that return the unquantized method when "
+    "the PLE table is unquantized in the source checkpoint."
 )
 
 METADATA = (
@@ -116,6 +119,20 @@ def install() -> None:
     # function and it is called without a leading self/cls.
     _upstream_from_quant_config = _ng.Qwen4ExpPLEEmbeddingMethod.from_quant_config
 
+    def _is_online_conversion_config(quant_config) -> bool:
+        """True for SAIL's Fp8ToInt8Config / Bf16ToInt8Config / Fp8ToBf16Config.
+
+        Look up the already-loaded module in ``sys.modules`` instead of
+        importing ``fp8_to_int8`` eagerly (which pulls in torch/vLLM) so
+        bare-CPU unit tests keep working without runtime dependencies while
+        still gating strictly on class identity rather than duck typing.
+        """
+        mod = sys.modules.get(
+            "vllm_sail.model_executor.layers.quantization.fp8_to_int8"
+        )
+        cls = getattr(mod, "Fp8ToInt8Config", None)
+        return cls is not None and isinstance(quant_config, cls)
+
     def _ple_ignore_list(quant_config):
         """The exclusion list of a family this patch rescues, else ``None``.
 
@@ -131,6 +148,22 @@ def install() -> None:
 
     def _ple_table_is_ignored(quant_config, prefix: str) -> bool:
         """Whether the checkpoint stores this PLE table unquantized."""
+        if _is_online_conversion_config(quant_config):
+            if quant_config.source_dtype == "bf16":
+                return True
+            ignore = quant_config.source_ignored_layers
+            if not ignore:
+                return False
+            from vllm_sail.model_executor.layers.quantization.online_conversion.selection import (  # noqa: E501
+                is_ignored,
+            )
+
+            fused_mapping = getattr(quant_config, "packed_modules_mapping", {})
+            if is_ignored(prefix, ignore, fused_mapping):
+                return True
+            shard_prefix = f"{prefix}.shard_"
+            return any(name.startswith(shard_prefix) for name in ignore)
+
         ignore = _ple_ignore_list(quant_config)
         if not ignore:
             return False

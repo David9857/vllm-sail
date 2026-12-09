@@ -484,6 +484,81 @@ def test_rescue_is_keyed_on_family_not_on_duck_typing(
     config = stubs.other_config()
     config.ignore = _ignored_shard_names()
     config.ignored_layers = _ignored_shard_names()
+    config.source_dtype = "bf16"
+    config.source_ignored_layers = _ignored_shard_names()
     config.packed_modules_mapping = {}
     with pytest.raises(NotImplementedError, match="SomeOtherConfig"):
         stubs.dispatch(config, PREFIX)
+
+
+# ---------------------------------------------------------------------------
+# Online conversion families (Bf16ToInt8Config / Fp8ToInt8Config / Fp8ToBf16Config)
+# ---------------------------------------------------------------------------
+
+_FP8_TO_INT8_MOD = "vllm_sail.model_executor.layers.quantization.fp8_to_int8"
+
+
+def _stub_online_conversion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[type, type, type]:
+    """Register lightweight online-conversion config stubs without torch/vLLM."""
+
+    class Fp8ToInt8Config:
+        source_dtype = "fp8"
+
+        def __init__(self, source_ignored_layers: list[str] | None = None) -> None:
+            self.source_ignored_layers = list(source_ignored_layers or [])
+            self.packed_modules_mapping: dict[str, list[str]] = {}
+
+    class Bf16ToInt8Config(Fp8ToInt8Config):
+        source_dtype = "bf16"
+
+    class Fp8ToBf16Config(Fp8ToInt8Config):
+        target_dtype = "bf16"
+
+    mod = types.ModuleType(_FP8_TO_INT8_MOD)
+    mod.Fp8ToInt8Config = Fp8ToInt8Config
+    monkeypatch.setitem(sys.modules, _FP8_TO_INT8_MOD, mod)
+    return Fp8ToInt8Config, Bf16ToInt8Config, Fp8ToBf16Config
+
+
+def test_bf16_to_int8_always_uses_unquantized_ple(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BF16 checkpoints store PLE tables unquantized regardless of ignore lists."""
+    stubs = _install(monkeypatch)
+    _, bf16_cls, _ = _stub_online_conversion(monkeypatch)
+    config = bf16_cls()
+    assert isinstance(stubs.dispatch(config, PREFIX), stubs.unquantized)
+    assert isinstance(stubs.dispatch(config, PREFIX, "float8_e4m3fn"), stubs.fp8)
+
+
+@pytest.mark.parametrize(
+    "source_ignored",
+    [
+        [PREFIX],
+        _ignored_shard_names(),
+        [r"re:(^|.*\.)ple\..*"],
+    ],
+)
+def test_fp8_online_conversion_rescues_excluded_ple(
+    monkeypatch: pytest.MonkeyPatch, source_ignored: list[str]
+) -> None:
+    """FP8 online conversion rescues PLE when excluded in source_ignored_layers."""
+    stubs = _install(monkeypatch)
+    fp8_cls, _, fp8_bf16_cls = _stub_online_conversion(monkeypatch)
+    for cls in (fp8_cls, fp8_bf16_cls):
+        config = cls(source_ignored_layers=source_ignored)
+        assert isinstance(stubs.dispatch(config, PREFIX), stubs.unquantized)
+
+
+def test_fp8_online_conversion_rejects_unexcluded_ple(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FP8 online conversion still raises when the source PLE table is quantized."""
+    stubs = _install(monkeypatch)
+    fp8_cls, _, fp8_bf16_cls = _stub_online_conversion(monkeypatch)
+    for cls in (fp8_cls, fp8_bf16_cls):
+        for ignored in ([], ["lm_head"]):
+            with pytest.raises(NotImplementedError, match=cls.__name__):
+                stubs.dispatch(cls(source_ignored_layers=ignored), PREFIX)
