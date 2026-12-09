@@ -506,8 +506,13 @@ def _stub_online_conversion(
     class Fp8ToInt8Config:
         source_dtype = "fp8"
 
-        def __init__(self, source_ignored_layers: list[str] | None = None) -> None:
+        def __init__(
+            self,
+            source_ignored_layers: list[str] | None = None,
+            source_mix_layer: list[int] | None = None,
+        ) -> None:
             self.source_ignored_layers = list(source_ignored_layers or [])
+            self.source_mix_layer = list(source_mix_layer or [])
             self.packed_modules_mapping: dict[str, list[str]] = {}
 
     class Bf16ToInt8Config(Fp8ToInt8Config):
@@ -539,6 +544,7 @@ def test_bf16_to_int8_always_uses_unquantized_ple(
         [PREFIX],
         _ignored_shard_names(),
         [r"re:(^|.*\.)ple\..*"],
+        [r"re:.*ngram_embedding\.shard_\d+"],
     ],
 )
 def test_fp8_online_conversion_rescues_excluded_ple(
@@ -550,6 +556,25 @@ def test_fp8_online_conversion_rescues_excluded_ple(
     for cls in (fp8_cls, fp8_bf16_cls):
         config = cls(source_ignored_layers=source_ignored)
         assert isinstance(stubs.dispatch(config, PREFIX), stubs.unquantized)
+        assert isinstance(stubs.dispatch(config, PREFIX, "float8_e4m3fn"), stubs.fp8)
+
+
+def test_fp8_online_conversion_rescues_source_mix_layer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whole-layer BF16 exemptions (source_mix_layer) rescue that layer's PLE."""
+    stubs = _install(monkeypatch)
+    fp8_cls, _, fp8_bf16_cls = _stub_online_conversion(monkeypatch)
+    layer_prefix = f"language_model.model.layers.1.{PREFIX}"
+    for cls in (fp8_cls, fp8_bf16_cls):
+        rescued = cls(source_mix_layer=[1])
+        assert isinstance(stubs.dispatch(rescued, layer_prefix), stubs.unquantized)
+        assert isinstance(
+            stubs.dispatch(rescued, layer_prefix, "float8_e4m3fn"), stubs.fp8
+        )
+        unmatched = cls(source_mix_layer=[2])
+        with pytest.raises(NotImplementedError, match=cls.__name__):
+            stubs.dispatch(unmatched, layer_prefix)
 
 
 def test_fp8_online_conversion_rejects_unexcluded_ple(

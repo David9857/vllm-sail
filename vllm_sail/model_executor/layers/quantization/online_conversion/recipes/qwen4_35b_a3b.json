@@ -24,8 +24,10 @@
     "model_types": [
       "qwen4_moe",
       "qwen4_moe_text",
+      "qwen4_moe_mtp",
       "qwen4_exp",
-      "qwen4_exp_text"
+      "qwen4_exp_text",
+      "qwen4_exp_mtp"
     ],
     "text_config": {}
   }

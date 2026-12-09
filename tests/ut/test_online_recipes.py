@@ -75,10 +75,28 @@ def test_invalid_recipe(field, value):
         validate_recipe(recipe)
 
 
-@pytest.mark.parametrize("model_type", ["qwen4_moe", "qwen4_exp"])
+@pytest.mark.parametrize(
+    "model_type",
+    [
+        "qwen4_moe",
+        "qwen4_moe_text",
+        "qwen4_moe_mtp",
+        "qwen4_exp",
+        "qwen4_exp_text",
+        "qwen4_exp_mtp",
+    ],
+)
 @pytest.mark.parametrize("source", ["bf16", "fp8"])
+@pytest.mark.parametrize(
+    "model_name,explicit",
+    [
+        ("/models/Qwen4-35B-A3B", None),
+        ("/models/Qwen4_35B_A3B", None),
+        ("/models/custom-hash", "qwen4_35b_a3b"),
+    ],
+)
 def test_qwen4_35b_a3b_recipe_selection_and_exclusions(
-    monkeypatch, model_type, source
+    monkeypatch, model_type, source, model_name, explicit
 ):
     import sys
     import types
@@ -91,8 +109,8 @@ def test_qwen4_35b_a3b_recipe_selection_and_exclusions(
     quant_utils = types.ModuleType(
         "vllm.model_executor.layers.quantization.utils.quant_utils"
     )
-    quant_utils.is_layer_skipped = (
-        lambda prefix, ignored_layers, fused_mapping: prefix in ignored_layers
+    quant_utils.is_layer_skipped = lambda prefix, ignored_layers, fused_mapping: (
+        prefix in ignored_layers
     )
     parts = quant_utils.__name__.split(".")
     for i in range(1, len(parts)):
@@ -105,7 +123,9 @@ def test_qwen4_35b_a3b_recipe_selection_and_exclusions(
     monkeypatch.setitem(sys.modules, quant_utils.__name__, quant_utils)
 
     hf = SimpleNamespace(model_type=model_type)
-    recipe = select_recipe("/models/Qwen4-35B-A3B", hf, source)
+    if explicit is not None:
+        hf.sail_quantization_recipe = explicit
+    recipe = select_recipe(model_name, hf, source)
     assert recipe["id"] == "qwen4_35b_a3b"
     exclusions = target_exclusions(recipe)
     fused_mapping = {
@@ -120,13 +140,19 @@ def test_qwen4_35b_a3b_recipe_selection_and_exclusions(
         "language_model.lm_head",
         "language_model.model.embed_tokens",
         "visual.blocks.0.attn.qkv",
+        "language_model.model.layers.0.linear_attn.conv1d",
         "language_model.model.layers.0.linear_attn.in_proj_ba",
         "language_model.model.layers.0.mlp.gate",
         "language_model.model.layers.0.mlp.shared_expert_gate",
+        "language_model.model.layers.1.ple.conv1d",
         "language_model.model.layers.1.ple.kv_proj",
+        "language_model.model.layers.1.ple.ple_embedding.ngram_embedding",
         "language_model.model.layers.3.self_attn.indexer.index_qk_proj",
         "language_model.model.layers.0.attn_hyper_connection.input_mix_weight_up",
         "mtp.fc_embedding",
+        "mtp.fc_hidden",
+        "model.fc_embedding",
+        "model.fc_hidden",
         "mtp.layers.0.self_attn.qkv_proj",
     ):
         assert is_ignored(ignored_name, exclusions, fused_mapping), ignored_name
