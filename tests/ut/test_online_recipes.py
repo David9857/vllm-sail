@@ -73,3 +73,100 @@ def test_invalid_recipe(field, value):
     recipe[field] = value
     with pytest.raises(ValueError):
         validate_recipe(recipe)
+
+
+@pytest.mark.parametrize(
+    "model_type",
+    [
+        "qwen4_moe",
+        "qwen4_moe_text",
+        "qwen4_moe_mtp",
+        "qwen4_exp",
+        "qwen4_exp_text",
+        "qwen4_exp_mtp",
+    ],
+)
+@pytest.mark.parametrize("source", ["bf16", "fp8"])
+@pytest.mark.parametrize(
+    "model_name,explicit",
+    [
+        ("/models/Qwen4-35B-A3B", None),
+        ("/models/Qwen4_35B_A3B", None),
+        ("/models/custom-hash", "qwen4_35b_a3b"),
+    ],
+)
+def test_qwen4_35b_a3b_recipe_selection_and_exclusions(
+    monkeypatch, model_type, source, model_name, explicit
+):
+    import sys
+    import types
+
+    from vllm_sail.model_executor.layers.quantization.online_conversion.selection import (  # noqa: E501
+        is_ignored,
+    )
+
+    # Stub is_layer_skipped so selection.is_ignored runs on bare CPU without vLLM.
+    quant_utils = types.ModuleType(
+        "vllm.model_executor.layers.quantization.utils.quant_utils"
+    )
+    quant_utils.is_layer_skipped = lambda prefix, ignored_layers, fused_mapping: (
+        prefix in ignored_layers
+    )
+    parts = quant_utils.__name__.split(".")
+    for i in range(1, len(parts)):
+        parent = ".".join(parts[:i])
+        monkeypatch.setitem(
+            sys.modules,
+            parent,
+            sys.modules.get(parent) or types.ModuleType(parent),
+        )
+    monkeypatch.setitem(sys.modules, quant_utils.__name__, quant_utils)
+
+    hf = SimpleNamespace(model_type=model_type)
+    if explicit is not None:
+        hf.sail_quantization_recipe = explicit
+    recipe = select_recipe(model_name, hf, source)
+    assert recipe["id"] == "qwen4_35b_a3b"
+    exclusions = target_exclusions(recipe)
+    fused_mapping = {
+        "qkv_proj": ["q_proj", "k_proj", "v_proj"],
+        "gate_up_proj": ["gate_proj", "up_proj"],
+        "kv_proj": ["key_proj", "value_proj"],
+        "in_proj_qkvz": ["in_proj_qkv", "in_proj_z"],
+        "in_proj_ba": ["in_proj_b", "in_proj_a"],
+    }
+
+    for ignored_name in (
+        "language_model.lm_head",
+        "language_model.model.embed_tokens",
+        "visual.blocks.0.attn.qkv",
+        "language_model.model.layers.0.linear_attn.conv1d",
+        "language_model.model.layers.0.linear_attn.in_proj_ba",
+        "language_model.model.layers.0.mlp.gate",
+        "language_model.model.layers.0.mlp.shared_expert_gate",
+        "language_model.model.layers.1.ple.conv1d",
+        "language_model.model.layers.1.ple.kv_proj",
+        "language_model.model.layers.1.ple.ple_embedding.ngram_embedding",
+        "language_model.model.layers.3.self_attn.indexer.index_qk_proj",
+        "language_model.model.layers.0.attn_hyper_connection.input_mix_weight_up",
+        "mtp.fc_embedding",
+        "mtp.fc_hidden",
+        "model.fc_embedding",
+        "model.fc_hidden",
+        "mtp.layers.0.self_attn.qkv_proj",
+    ):
+        assert is_ignored(ignored_name, exclusions, fused_mapping), ignored_name
+
+    for quantized_name in (
+        "language_model.model.layers.0.linear_attn.in_proj_qkvz",
+        "language_model.model.layers.0.linear_attn.out_proj",
+        "language_model.model.layers.3.self_attn.qkv_proj",
+        "language_model.model.layers.3.self_attn.o_proj",
+        "language_model.model.layers.0.mlp.shared_expert.gate_up_proj",
+        "language_model.model.layers.0.mlp.shared_expert.down_proj",
+        "language_model.model.layers.0.mlp.experts",
+    ):
+        assert not is_ignored(quantized_name, exclusions, fused_mapping), quantized_name
+
+    with pytest.raises(ValueError, match="architecture"):
+        select_recipe("Qwen4-35B-A3B", SimpleNamespace(model_type="other"), source)

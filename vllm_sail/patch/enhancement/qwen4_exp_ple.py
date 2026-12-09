@@ -14,13 +14,15 @@ PLE n-gram table. Upstream dispatches over an explicit whitelist — ``None``,
             f"{type(quant_config).__name__}"
         )
 
-The PPU quantization pipeline emits two families the whitelist misses. Its FP8
-per-channel weight / per-token dynamic activation checkpoints load as
+The PPU quantization pipeline emits three families the whitelist misses. Its
+FP8/INT8 per-channel weight / per-token dynamic activation checkpoints load as
 ``CompressedTensorsConfig``; its MXFP4-expert + FP8-channelwise-dense
 checkpoints load as ``Mxfp4Config`` (whose ``from_config``
-``patch/enhancement/mxfp4.py`` already teaches to read ``ignore``). Loading a
-Qwen4Exp model from either kills every worker inside ``load_model`` before the
-API server can bind a port:
+``patch/enhancement/mxfp4.py`` already teaches to read ``ignore``); and SAIL's
+online conversion configs (``Fp8ToInt8Config``, ``Bf16ToInt8Config``,
+``Fp8ToBf16Config``) convert BF16 or FP8 checkpoints to INT8/BF16 at load time.
+Loading a Qwen4Exp model from any of these kills every worker inside
+``load_model`` before the API server can bind a port:
 
 .. code-block:: text
 
@@ -30,35 +32,46 @@ API server can bind a port:
     NotImplementedError: Qwen4Exp PLE embedding does not support quantization
     config Mxfp4Config
 
-Those checkpoints do not quantize the PLE table at all. Every PLE weight is
-listed in ``quantization_config.ignore`` — the ``ple.ple_embedding.ngram_embedding.shard_*``
-tensors (one per ``split_ngram_parts`` entry) plus ``ple.conv1d``,
-``ple.key_proj`` and the PLE norms — so the table is stored in ``params_dtype``
-and must be loaded that way. Each family spells that list differently:
-``CompressedTensorsConfig.ignore`` versus ``Mxfp4Config.ignored_layers``. The
-``ModelOptQuantConfigBase`` branch (``is_layer_excluded``) and the
-``Fp8Config`` branch (``is_layer_skipped`` plus a ``shard_`` prefix scan)
-already honour exactly this exclusion; these two families never reach a check.
+    NotImplementedError: Qwen4Exp PLE embedding does not support quantization
+    config Bf16ToInt8Config
 
-Both lists reach the dispatcher already rewritten from checkpoint naming
-(``model.language_model.*``) into vLLM module naming
+Those checkpoints do not quantize the PLE table at all. For
+``CompressedTensorsConfig`` and ``Mxfp4Config``, every PLE weight is listed in
+``quantization_config.ignore`` — the ``ple.ple_embedding.ngram_embedding.shard_*``
+tensors (one per ``split_ngram_parts`` entry) plus ``ple.conv1d``,
+``ple.key_proj`` and the PLE norms — carried in ``CompressedTensorsConfig.ignore``
+versus ``Mxfp4Config.ignored_layers``. For SAIL online conversion, a BF16
+source checkpoint always stores the PLE table in BF16 (``source_dtype == "bf16"``),
+while an FP8 source checkpoint carries its exclusions in
+``source_ignored_layers`` and whole-layer BF16 exemptions in
+``source_mix_layer``. The ``ModelOptQuantConfigBase`` branch
+(``is_layer_excluded``) and the ``Fp8Config`` branch (``is_layer_skipped`` plus
+a ``shard_`` prefix scan) already honour exactly this exclusion; these three
+families never reach a check.
+
+Both checkpoint exclusion lists reach the dispatcher already rewritten from
+checkpoint naming (``model.language_model.*``) into vLLM module naming
 (``language_model.model.*``), which is what makes them comparable to
 ``prefix``: ``CompressedTensorsConfig.apply_vllm_mapper`` does that upstream,
-and ``patch/enhancement/mxfp4.py`` does it for ``Mxfp4Config``, whose upstream
-``apply_vllm_mapper`` is the no-op base.
+``patch/enhancement/mxfp4.py`` does it for ``Mxfp4Config`` (whose upstream
+``apply_vllm_mapper`` is the no-op base), and ``Fp8ToInt8Config.apply_vllm_mapper``
+rewrites ``source_ignored_layers``.
 
 This patch adds that missing branch and delegates everything else, so a
 checkpoint that genuinely *does* quantize the PLE table still fails loudly
 upstream instead of silently loading unquantized weights over quantized ones.
-An ``Mxfp4Config`` carrying no exclusions at all is such a checkpoint: the
-qwen4-max config quantizes the table to FP8 and lists nothing in ``ignore``,
-so it keeps raising.
+An ``Mxfp4Config`` carrying no exclusions at all (or an ``Fp8ToInt8Config``
+whose FP8 source neither ignores the PLE table nor exempts its layer via
+``source_mix_layer``) is such a checkpoint: the qwen4-max config quantizes the
+table to FP8 and lists nothing in ``ignore``, so it keeps raising.
 
 Leaf-style module (like ``compressed_tensors_ppu.py``): importable on a bare
 CPU runner, patches install when ``install()`` runs.
 """
 
 from __future__ import annotations
+
+import sys
 
 from vllm_sail.patch.utils import patch
 
@@ -68,17 +81,18 @@ AFFECTED_VERSIONS = ">=0.31.0,<0.32.0"
 REASON_PLE_IGNORE = (
     "Upstream's Qwen4ExpPLEEmbeddingMethod.from_quant_config whitelists None, "
     "ModelOpt and Fp8Config and raises NotImplementedError for anything else, "
-    "so a CompressedTensorsConfig or Mxfp4Config checkpoint that lists every "
-    "PLE weight in quantization_config.ignore still fails to load. The ModelOpt "
-    "and Fp8 branches already honour that exclusion; these two families carry "
-    "it in different attributes (ignore / ignored_layers) and never reach a "
-    "check."
+    "so CompressedTensorsConfig, Mxfp4Config, and SAIL online-conversion "
+    "(Fp8ToInt8Config / Bf16ToInt8Config / Fp8ToBf16Config) checkpoints whose "
+    "PLE weights are unquantized still fail to load. The ModelOpt and Fp8 "
+    "branches already honour that exclusion; these families carry it in "
+    "different attributes (ignore / ignored_layers / source_dtype + "
+    "source_ignored_layers) and never reach a check."
 )
 REMOVE_WHEN_PLE_IGNORE = (
     "upstream's Qwen4ExpPLEEmbeddingMethod.from_quant_config grows "
-    "CompressedTensorsConfig and Mxfp4Config branches that return the "
-    "unquantized method when the PLE table is excluded by "
-    "quantization_config.ignore."
+    "CompressedTensorsConfig, Mxfp4Config, and plugin online-conversion "
+    "branches (or an extension hook) that return the unquantized method when "
+    "the PLE table is unquantized in the source checkpoint."
 )
 
 METADATA = (
@@ -116,6 +130,20 @@ def install() -> None:
     # function and it is called without a leading self/cls.
     _upstream_from_quant_config = _ng.Qwen4ExpPLEEmbeddingMethod.from_quant_config
 
+    def _is_online_conversion_config(quant_config) -> bool:
+        """True for SAIL's Fp8ToInt8Config / Bf16ToInt8Config / Fp8ToBf16Config.
+
+        Look up the already-loaded module in ``sys.modules`` instead of
+        importing ``fp8_to_int8`` eagerly (which pulls in torch/vLLM) so
+        bare-CPU unit tests keep working without runtime dependencies while
+        still gating strictly on class identity rather than duck typing.
+        """
+        mod = sys.modules.get(
+            "vllm_sail.model_executor.layers.quantization.fp8_to_int8"
+        )
+        cls = getattr(mod, "Fp8ToInt8Config", None)
+        return cls is not None and isinstance(quant_config, cls)
+
     def _ple_ignore_list(quant_config):
         """The exclusion list of a family this patch rescues, else ``None``.
 
@@ -131,6 +159,27 @@ def install() -> None:
 
     def _ple_table_is_ignored(quant_config, prefix: str) -> bool:
         """Whether the checkpoint stores this PLE table unquantized."""
+        if _is_online_conversion_config(quant_config):
+            if quant_config.source_dtype == "bf16":
+                return True
+            from vllm_sail.model_executor.layers.quantization.online_conversion.selection import (  # noqa: E501
+                is_ignored,
+                is_mixed_layer,
+            )
+
+            if is_mixed_layer(prefix, getattr(quant_config, "source_mix_layer", [])):
+                return True
+            ignore = quant_config.source_ignored_layers
+            if not ignore:
+                return False
+            fused_mapping = getattr(quant_config, "packed_modules_mapping", {})
+            shard_prefix = f"{prefix}.shard_"
+            if is_ignored(prefix, ignore, fused_mapping) or is_ignored(
+                f"{shard_prefix}0", ignore, fused_mapping
+            ):
+                return True
+            return any(name.startswith(shard_prefix) for name in ignore)
+
         ignore = _ple_ignore_list(quant_config)
         if not ignore:
             return False
@@ -164,8 +213,8 @@ def install() -> None:
         # Upstream resolves an explicitly declared FP8 PLE dtype before it ever
         # looks at the quantization config, so delegating first keeps that
         # precedence (and every config family upstream does handle) intact.
-        # Only the blanket rejection of the two PPU families is rescued, and
-        # only when the checkpoint's ignore list says the table is unquantized;
+        # Only the blanket rejection of the three PPU families is rescued, and
+        # only when the source checkpoint stores the PLE table unquantized;
         # a checkpoint that really does quantize the PLE table re-raises
         # upstream's error instead of loading it wrong.
         try:
