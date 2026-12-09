@@ -43,10 +43,11 @@ class Fp8ToInt8Config(QuantizationConfig):
         self.ignored_layers = list(self._source_ignored)
         self._target_ignored = list(self._source_ignored)
         self.recipe_id = "checkpoint"
+        self.recipe_match_source = "checkpoint"
 
     def maybe_update_config(self, model_name, hf_config=None, revision=None):
         from vllm_sail.model_executor.layers.quantization.online_conversion.recipe import (
-            select_recipe,
+            select_recipe_with_source,
             target_exclusions,
         )
 
@@ -56,16 +57,22 @@ class Fp8ToInt8Config(QuantizationConfig):
             )
         if self.target_dtype == "bf16":
             return
-        recipe = select_recipe(model_name, hf_config, self.source_dtype)
+        recipe, match_source = select_recipe_with_source(
+            model_name, hf_config, self.source_dtype
+        )
         if recipe is None:
             self.recipe_id = "checkpoint"
             self._target_ignored = list(self._source_ignored)
         else:
             self.recipe_id = recipe["id"]
             self._target_ignored = target_exclusions(recipe)
+        self.recipe_match_source = match_source
         self.ignored_layers = list(self._target_ignored)
         logger.info(
-            "SAIL online INT8: source=%s recipe=%s", self.source_dtype, self.recipe_id
+            "SAIL online INT8: source=%s recipe=%s match=%s",
+            self.source_dtype,
+            self.recipe_id,
+            match_source,
         )
 
     @classmethod

@@ -17,6 +17,7 @@ class Bf16ToInt8Config(Fp8ToInt8Config):
         self._target_ignored = []
         self.ignored_layers = []
         self.recipe_id = None
+        self.recipe_match_source = None
 
     @classmethod
     def get_name(cls):

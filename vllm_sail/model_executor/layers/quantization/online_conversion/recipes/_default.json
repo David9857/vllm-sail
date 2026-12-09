@@ -14,7 +14,11 @@
     "re:.*in_proj_a$",
     "re:.*in_proj_b$",
     "re:.*in_proj_ba$",
-    "re:.*\\.fc$"
+    "re:(^|.*\\.)ple\\.(key_proj|value_proj|kv_proj|conv1d|ple_embedding.*)$",
+    "re:.*\\.self_attn\\.indexer\\.index_qk_proj$",
+    "re:.*hyper_connection.*",
+    "re:.*\\.fc(_embedding|_hidden)?$",
+    "re:(^|.*\\.)mtp(\\.|$).*"
   ],
   "mix_layers": [],
   "schema_version": 1,

@@ -41,9 +41,22 @@ They adapt the qlean 0.2.0 layer rules carried by the original implementation;
 the Qwen3.8-27B policy additionally records its offline INT8 reference and model
 shape constraints. These rules are not hardware/model qualification claims.
 
-Automatic selection matches the model identifier and local directory basename
-against the bundled patterns, case-insensitively. Multiple matches are an error.
-For renamed model directories, choose a bundled ID explicitly:
+Automatic selection resolves bundled recipes in order:
+
+1. Explicit recipe ID via `sail_quantization_recipe` (or legacy
+   `ppu_quantization_recipe`) in `hf_config` / `--hf-overrides`.
+2. Model identifier and local directory basename matching `model_patterns`,
+   case-insensitively.
+3. Structural config matching from `hf_config` when path patterns do not match
+   (for example, container mounts such as `--model /model`): recipes with a
+   non-empty `model_constraints.text_config` fingerprint take precedence over
+   generic architecture-level recipes marked `auto_match_by_architecture: true`
+   (which must omit `mix_layers`). Model-specific recipes without a structural
+   fingerprint are not auto-selected by `model_type` alone.
+
+Multiple matches at any automatic stage are an error listing candidate IDs.
+For renamed model directories without an automatic structural match (or to
+disambiguate), choose a bundled ID explicitly:
 
 ```bash
 vllm serve /models/renamed --quantization bf16-to-int8 --dtype bfloat16 \
@@ -55,16 +68,19 @@ The legacy `ppu_quantization_recipe` override remains accepted; an explicit
 recipes are not accepted. Recipe-provided
 structural constraints apply to both automatic and explicit selection. Mixed-layer
 indices must fit the model depth. `_default` can also be explicitly selected.
-Logs report the source dtype and selected recipe ID, or `checkpoint` for the FP8
-fallback. If a name matches a recipe but its constraints fail, loading fails rather
-than silently falling back.
+Logs report the source dtype, selected recipe ID (or `checkpoint` for the FP8
+fallback), and resolution source (`explicit`, `pattern`, `fingerprint`,
+`default`, or `checkpoint`). If a name matches a recipe but its constraints fail,
+loading fails rather than silently falling back.
 
 Schema version 1 supports symmetric per-output-channel W8 weights and dynamic
 symmetric per-token A8 activations only. `ignored_layers` preserves floating
 execution; `mix_layers` preserves the listed transformer blocks in BF16.
 The default policy excludes embeddings, LM heads, visual towers, routers,
-convolutions and selected hybrid-model projections. It is an explicit generic
-policy, not an assertion that every unknown architecture has been accuracy-tested.
+convolutions, selected hybrid-model projections, PLE modules, sparse-attention
+indexers, hyper-connections, `fc(_embedding|_hidden)?`, and MTP layers. It is an
+explicit generic policy, not an assertion that every unknown architecture has
+been accuracy-tested.
 
 Checkpoint exclusion names are mapped independently from recipe names through the
 model's weight mapper. Fused QKV/gate-up shards must agree on source storage and,
