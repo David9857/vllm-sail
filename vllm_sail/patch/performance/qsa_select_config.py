@@ -94,6 +94,35 @@ signature cannot see what 0.28 keyed on:
 still win on the fp8 cache wherever 0.31's table regresses, by 1.26-1.69x
 (table above). An fp8-specific PPU sweep is a follow-up, not a blocker.
 
+Zhenwu 810E (capability ``(8, 0)``, 64 SMs, sm_80) shows the opposite tile
+preference from M890: applying M890's ``block_n=64, num_warps=2`` table on
+ZW810E regresses both prefill and mid/high-concurrency decode by 1.26-1.79x
+(and still lags upstream's ``block_n=32, num_warps=1`` default by 13-23%).
+End-to-end ``qsa_sparse_paged_attention`` sweeps (split-K + merge + partial
+workspace allocation) on Zhenwu 810E across Qwen4-35B-A3B TP=2 (``block_m=8``),
+TP=1 (``block_m=8``), and ``block_m=16`` (``group_size=12``) show that a
+4-tier ``block_n=16, num_warps=2`` table with monotonically decreasing
+``target_splits`` (16 / 8 / 4 / 1 for ``<=32 / <=256 / <=512 / >512``) serves
+both prefill and decode:
+
+    topology      bp       mode     ZW810E table    vs M890 table  vs upstream
+    TP=2 bm=8     16-64    decode   (16,16/8,2)     1.07-1.26x     1.08-1.29x
+    TP=2 bm=8     128-256  decode   (16,8,2)        1.49-1.60x     1.23-1.33x
+    TP=2 bm=8     512      dec/pf   (16,4,2)        1.56-1.64x     1.56-1.64x
+    TP=2 bm=8     1K-4K    decode   (16,1,2)        1.59-1.69x     1.59-1.69x
+    TP=2 bm=8     2K-8448  prefill  (16,1,2)        1.68-1.78x     1.46-1.68x
+    TP=1 bm=8     64-256   decode   (16,8,2)        1.27-1.59x     1.11-1.32x
+    TP=1 bm=8     4K-16896 prefill  (16,1,2)        1.73-1.79x     1.45-1.48x
+    TP=1 bm=16    64-512   decode   (16,8/4,2)      1.14-1.24x     1.17-1.40x
+    TP=1 bm=16    4096     prefill  (16,1,2)        1.31x          1.53x
+
+``dispatch()`` therefore routes PPU devices with capability ``< (8, 9)``
+(Zhenwu 810E) to ``ppu_zw810e_select_config``, keeps ``ppu_select_config``
+unchanged for ``>= (8, 9)`` (Zhenwu M890 and newer) and when capability
+detection is unavailable (``None``), and delegates to upstream off PPU.
+ZW810E has no native FP8 support (Triton rejects ``float8e4nv`` on sm_80), so
+``is_fp8`` is accepted only for signature compatibility.
+
 Leaf-style module (like ``enhancement/mxfp4``): importable on a bare CPU
 runner, patches install when ``install()`` runs. ``ops/qsa.py`` imports only
 ``vllm.model_executor.warmup``, ``vllm.platforms`` and ``vllm.triton_utils``,
@@ -117,32 +146,28 @@ _QSA_OPS_MODULE = "vllm.models.qwen4_exp.nvidia.ops.qsa"
 
 REASON = (
     "QSA _select_config dispatches on exact device capability ((12,0) for "
-    "sm_120, (9,0) for sm_90). Zhenwu M890 reports (8,9), matches neither, and "
-    "falls through to a table whose docstring says it was tuned on GB300. "
-    "Relative to the 0.28 table PPU was validated against, 0.31 halved "
-    "block_n and quartered num_warps for base_programs>2048 prefill "
-    "(64,1,2)->(32,1,1), and split 0.28's single base_programs<=256 entry "
-    "(64,8,2) into three block_n=32/num_warps=1 entries. Measured on Zhenwu "
-    "M890 that costs 2.7x on bf16 prefill, 1.26-1.60x on fp8 prefill, and "
-    "1.7-2.2x on bf16 decode across the base_programs<=256 band (up to 1.7x "
-    "on fp8) -- a band production decode (DP8+EP8, attention TP=1, "
-    "num_kv_heads=2) reaches at up to 32 concurrent sequences with MTP=3. "
-    "base_programs>=512 decode is unaffected. Matching _is_sm90 would not "
-    "help: its base_programs>2048 prefill entry is (32,1,1) too. The table is "
-    "an inline if/elif chain with no registration seam, so it is replaced by a "
-    "PPU-measured one and the original is delegated to off PPU. The 0.31 "
-    "kernel itself is kept -- with both running the 0.28 table it is 1.6-1.8x "
-    "faster than 0.28's kernel at ctx=1000 and at parity above that."
+    "sm_120, (9,0) for sm_90). Zhenwu M890 reports (8,9) and Zhenwu 810E "
+    "reports (8,0); neither matches, so both fall through to a GB300-tuned "
+    "default table. On M890 (8,9), 0.31's block_n=32/num_warps=1 entries for "
+    "base_programs>2048 prefill and base_programs<=256 decode cost 1.26-2.7x "
+    "versus the 0.28 block_n=64/num_warps=2 table. On ZW810E (8,0), M890's "
+    "block_n=64 table in turn costs 1.26-1.79x versus a ZW810E-measured "
+    "4-tier block_n=16/num_warps=2 table (splits 16/8/4/1). The table is an "
+    "inline if/elif chain with no registration seam, so dispatch routes PPU "
+    "capability < (8,9) to ppu_zw810e_select_config, keeps ppu_select_config "
+    "for >= (8,9) and fallback when capability is None, and delegates off PPU."
 )
 REMOVE_WHEN = (
-    "upstream gives _select_config a PPU branch (or any capability check that "
-    "Zhenwu M890's (8,9) satisfies), or retunes the GB300 default table so "
-    "base_programs>2048 prefill is (64,1,2) and base_programs<=256 is (64,8,2)."
+    "upstream gives _select_config capability-aware PPU branches covering "
+    "both Zhenwu 810E (8,0) and Zhenwu M890 (8,9), or exposes a config-table "
+    "registration seam."
 )
 
 #: 0.28 keyed this on ``block_m``, which ``_select_config`` is not passed. 4 is
 #: exact for the production decode topology; see the module docstring.
 _SMALL_PROFILE_LIMIT = 4
+
+_M890_CAPABILITY = (8, 9)
 
 _installed = False
 
@@ -154,6 +179,60 @@ def _on_ppu() -> bool:
     return current_platform.is_ppu()
 
 
+@lru_cache(maxsize=1)
+def _ppu_device_capability() -> tuple[int, int] | None:
+    """Return normalized ``(major, minor)`` capability for PPU, or ``None``."""
+    from vllm.platforms import current_platform
+
+    getter = getattr(current_platform, "get_device_capability", None)
+    if getter is None:
+        return None
+    try:
+        cap = getter()
+    except RuntimeError:
+        return None
+    if cap is None:
+        return None
+    if hasattr(cap, "major") and hasattr(cap, "minor"):
+        return int(cap.major), int(cap.minor)
+    if isinstance(cap, tuple) and len(cap) >= 2:
+        return int(cap[0]), int(cap[1])
+    return None
+
+
+def ppu_zw810e_select_config(
+    num_rows: int,
+    num_kv_heads: int,
+    use_prefill_config: bool,
+    num_columns: int,
+    is_fp8: bool = False,
+) -> tuple[int, int, int, int]:
+    """Zhenwu 810E (sm_80) launch config for the QSA split-K sparse paged GQA kernel.
+
+    Returns ``(block_n, num_warps, num_tiles, num_splits)`` -- note upstream's
+    return order swaps ``num_warps`` and ``target_splits`` relative to the
+    table below.
+
+    ``use_prefill_config`` and ``is_fp8`` are accepted for call compatibility:
+    the ZW810E sweep in the module docstring shows one 4-tier
+    ``block_n=16, num_warps=2`` table serving both prefill and decode (with
+    only 4 unique warmup profiles), and sm_80 has no native FP8 support
+    (Triton rejects ``float8e4nv`` on sm_80).
+    """
+    base_programs = num_rows * num_kv_heads
+    if base_programs <= 32:
+        block_n, target_splits, num_warps = 16, 16, 2
+    elif base_programs <= 256:
+        block_n, target_splits, num_warps = 16, 8, 2
+    elif base_programs <= 512:
+        block_n, target_splits, num_warps = 16, 4, 2
+    else:
+        block_n, target_splits, num_warps = 16, 1, 2
+    num_tiles = -(-num_columns // block_n)
+    num_splits = min(target_splits, num_tiles)
+    return block_n, num_warps, num_tiles, num_splits
+
+
 def ppu_select_config(
     num_rows: int,
     num_kv_heads: int,
@@ -161,7 +240,7 @@ def ppu_select_config(
     num_columns: int,
     is_fp8: bool = False,
 ) -> tuple[int, int, int, int]:
-    """PPU launch config for the QSA split-K sparse paged GQA kernel.
+    """PPU (Zhenwu M890 / sm_89+) launch config for the QSA split-K GQA kernel.
 
     Returns ``(block_n, num_warps, num_tiles, num_splits)`` -- note upstream's
     return order swaps ``num_warps`` and ``target_splits`` relative to the
@@ -219,10 +298,14 @@ def install() -> None:
         is_fp8: bool = False,
     ) -> tuple[int, int, int, int]:
         # Checked ahead of upstream's capability dispatch on purpose: on PPU the
-        # sm_120/sm_90 branches are unreachable anyway (M890 reports (8,9)), and
-        # the PPU table is the one measured here regardless of what a future PPU
-        # might report.
+        # sm_120/sm_90 branches are unreachable anyway (ZW810E reports (8,0) and
+        # M890 reports (8,9)), and PPU uses its own measured tables.
         if _on_ppu():
+            cap = _ppu_device_capability()
+            if cap is not None and cap < _M890_CAPABILITY:
+                return ppu_zw810e_select_config(
+                    num_rows, num_kv_heads, use_prefill_config, num_columns, is_fp8
+                )
             return ppu_select_config(
                 num_rows, num_kv_heads, use_prefill_config, num_columns, is_fp8
             )

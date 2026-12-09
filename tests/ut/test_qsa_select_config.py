@@ -48,6 +48,7 @@ def qsa_patch(monkeypatch, patch_utils_module):
     spec.loader.exec_module(module)
     module._QSA_OPS_MODULE = FAKE_OPS
     module._on_ppu.cache_clear()
+    module._ppu_device_capability.cache_clear()
     return module, ops, platforms
 
 
@@ -146,6 +147,121 @@ def test_install_delegates_to_upstream_off_ppu(qsa_patch):
     module.install()
 
     args = (128, 2, False, NUM_COLUMNS, False)
+    assert ops._select_config(*args) == ("upstream", args)
+    assert original(*args) == ("upstream", args)
+
+
+def test_zw810e_tier_table_matches_measured_values(qsa_patch):
+    """Every ZW810E tier, as (block_n, num_warps, num_tiles, num_splits)."""
+    module, _, _ = qsa_patch
+    select = module.ppu_zw810e_select_config
+    expected = {
+        1: (16, 2, 129, 16),
+        4: (16, 2, 129, 16),
+        8: (16, 2, 129, 16),
+        16: (16, 2, 129, 16),
+        24: (16, 2, 129, 16),
+        32: (16, 2, 129, 16),
+        33: (16, 2, 129, 8),
+        64: (16, 2, 129, 8),
+        128: (16, 2, 129, 8),
+        256: (16, 2, 129, 8),
+        257: (16, 2, 129, 4),
+        512: (16, 2, 129, 4),
+        513: (16, 2, 129, 1),
+        1024: (16, 2, 129, 1),
+        2048: (16, 2, 129, 1),
+        4096: (16, 2, 129, 1),
+        8448: (16, 2, 129, 1),
+    }
+    for base_programs, want in expected.items():
+        assert select(base_programs, 1, False, NUM_COLUMNS) == want, base_programs
+
+
+@pytest.mark.parametrize("use_prefill_config", [False, True])
+@pytest.mark.parametrize("is_fp8", [False, True])
+def test_zw810e_never_uses_block_n_64_or_one_warp(
+    qsa_patch, use_prefill_config, is_fp8
+):
+    """ZW810E regresses with M890's block_n=64 and upstream's num_warps=1."""
+    module, _, _ = qsa_patch
+    for base_programs in (1, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 4096, 8448):
+        block_n, num_warps, num_tiles, num_splits = module.ppu_zw810e_select_config(
+            base_programs, 1, use_prefill_config, NUM_COLUMNS, is_fp8
+        )
+        assert block_n == 16, base_programs
+        assert num_warps == 2, base_programs
+        assert num_tiles == -(-NUM_COLUMNS // block_n)
+        assert 1 <= num_splits <= num_tiles
+
+
+def test_zw810e_splits_clamped_by_tiles_and_has_four_warmup_profiles(qsa_patch):
+    module, _, _ = qsa_patch
+    assert module.ppu_zw810e_select_config(4, 1, False, 3) == (16, 2, 1, 1)
+    assert module.ppu_zw810e_select_config(0, 1, False, 0)[2:] == (0, 0)
+    profiles = {
+        module.ppu_zw810e_select_config(num_rows, 1, use_pf, NUM_COLUMNS, False)
+        for num_rows in range(1, 8193)
+        for use_pf in (False, True)
+    }
+    assert profiles == {
+        (16, 2, 129, 16),
+        (16, 2, 129, 8),
+        (16, 2, 129, 4),
+        (16, 2, 129, 1),
+    }
+
+
+@pytest.mark.parametrize(
+    ("cap_value", "expected_8192", "expected_128"),
+    [
+        ((8, 0), (16, 2, 129, 1), (16, 2, 129, 8)),
+        (types.SimpleNamespace(major=8, minor=0), (16, 2, 129, 1), (16, 2, 129, 8)),
+        ((8, 9), (64, 2, 33, 1), (64, 2, 33, 8)),
+        (types.SimpleNamespace(major=8, minor=9), (64, 2, 33, 1), (64, 2, 33, 8)),
+        ((9, 0), (64, 2, 33, 1), (64, 2, 33, 8)),
+        (None, (64, 2, 33, 1), (64, 2, 33, 8)),
+    ],
+)
+def test_dispatch_routes_by_ppu_capability(
+    qsa_patch, cap_value, expected_8192, expected_128
+):
+    module, ops, platforms = qsa_patch
+    platforms.current_platform.get_device_capability = lambda: cap_value
+    module._ppu_device_capability.cache_clear()
+
+    module.install()
+
+    assert ops._select_config(8192, 1, True, NUM_COLUMNS) == expected_8192
+    assert ops._select_config(128, 1, False, NUM_COLUMNS) == expected_128
+
+
+def test_dispatch_falls_back_to_m890_table_on_capability_runtime_error(qsa_patch):
+    module, ops, platforms = qsa_patch
+
+    def _boom():
+        raise RuntimeError("no device")
+
+    platforms.current_platform.get_device_capability = _boom
+    module._ppu_device_capability.cache_clear()
+
+    module.install()
+
+    assert ops._select_config(8192, 1, True, NUM_COLUMNS) == (64, 2, 33, 1)
+    assert ops._select_config(128, 1, False, NUM_COLUMNS) == (64, 2, 33, 8)
+
+
+def test_install_delegates_to_upstream_off_ppu_even_with_sm80_capability(qsa_patch):
+    module, ops, platforms = qsa_patch
+    platforms.current_platform.is_ppu = lambda: False
+    platforms.current_platform.get_device_capability = lambda: (8, 0)
+    module._on_ppu.cache_clear()
+    module._ppu_device_capability.cache_clear()
+    original = ops._select_config
+
+    module.install()
+
+    args = (8192, 1, True, NUM_COLUMNS, False)
     assert ops._select_config(*args) == ("upstream", args)
     assert original(*args) == ("upstream", args)
 
